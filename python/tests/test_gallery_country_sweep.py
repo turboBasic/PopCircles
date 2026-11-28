@@ -1,8 +1,7 @@
-# pyright: reportPrivateUsage=false
-# These tests intentionally exercise private implementation details.
-
 import copy
 import json
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -15,12 +14,17 @@ from population_circles import composition
 from population_circles.application.errors import PopulationApplicationError
 from population_circles.application.ports import PopulationRunner
 from population_circles.application.use_cases.build_gallery import (
-    _country_documents as country_documents_workflow,
+    GalleryBuildRequest,
+    build,
 )
-from population_circles.application.use_cases.country_sweep import CountryRefresh
+from population_circles.application.use_cases.country_sweep import (
+    CountryRefresh,
+    GalleryFigure,
+    RenderJob,
+)
 from population_circles.documents.result_document import Answer
 from population_circles.infrastructure.geodata.dataset_registry import Registry
-from test_gallery import (
+from population_circles_test_support import (
     EXPECTED_COUNTRY_CLI_CALLS,
     configured_country,
     country_cli,
@@ -36,13 +40,52 @@ def country_documents(
     *,
     country_refresh: CountryRefresh | None = None,
 ) -> tuple[list[str], dict[str, dict[str, Any]]]:
-    collaborators = composition.gallery_build_collaborators(run_population_command).country_sweep
-    return country_documents_workflow(
-        run_population_command,
-        corpus,
+    @dataclass(frozen=True)
+    class RenderContext:
+        output: Path
+
+    missing: list[str] = []
+    collaborators = composition.gallery_build_collaborators(run_population_command)
+    output = corpus.with_name(f"{corpus.name}-gallery")
+
+    def prepare_context(output: Path, _cache_directory: Path | None) -> RenderContext:
+        return RenderContext(output)
+
+    def preserve_source(_source: Path, payload: dict[str, Any]) -> dict[str, Any]:
+        return payload
+
+    def skip_frontend(_output: Path) -> None:
+        return
+
+    def skip_header(_drawn: list[GalleryFigure], _output: Path) -> None:
+        return
+
+    def render_nothing(
+        _jobs: list[RenderJob], _context: RenderContext
+    ) -> tuple[list[tuple[GalleryFigure, bool]], int, float]:
+        return [], 1, 0.0
+
+    def page_data(_drawn: Sequence[GalleryFigure], unavailable: list[str]) -> object:
+        missing.extend(unavailable)
+        return {}
+
+    collaborators = replace(
         collaborators,
-        country_refresh=country_refresh,
+        prepare_render_context=prepare_context,
+        enrich_source=preserve_source,
+        build_frontend=skip_frontend,
+        write_header=skip_header,
+        render_documents=render_nothing,
+        page_data=page_data,
     )
+    build(
+        GalleryBuildRequest(corpus, output, country_refresh),
+        collaborators,
+    )
+    generated = {
+        path.name: json.loads(path.read_text(encoding="utf-8")) for path in corpus.glob("*.json")
+    }
+    return missing, generated
 
 
 def test_a_matching_country_sweep_is_reused_without_running_the_sweep(tmp_path: Path) -> None:
@@ -63,12 +106,7 @@ def test_a_matching_country_sweep_is_reused_without_running_the_sweep(tmp_path: 
         "country-sweep-fixture-10-half.json",
     }
     assert "stats" not in generated["country-fixture-10-AA-half.json"]["result"]["circle"]
-    assert (
-        "stats"
-        not in generated["country-sweep-fixture-10-half.json"]["result"]["countries"][0]["records"][
-            0
-        ]["circle"]
-    )
+    assert generated["country-sweep-fixture-10-half.json"] == country_sweep(swept)
 
 
 def test_country_coverage_refresh_uses_saved_answers_without_running_country_sweep(

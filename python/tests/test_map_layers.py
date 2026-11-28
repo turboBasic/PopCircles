@@ -8,14 +8,10 @@ from pathlib import Path
 import pytest
 from shapely.geometry import LineString, box
 
+from population_circles.infrastructure.geodata.data_config import coastline_dataset_key
 from population_circles.infrastructure.geodata.dataset_registry import (
     Registry,
-)
-from population_circles.infrastructure.geodata.dataset_registry import (
     _parse as parse,
-)
-from population_circles.infrastructure.geodata.map_layers import (
-    _COASTLINE_DATASET as COASTLINE_DATASET,
 )
 from population_circles.infrastructure.geodata.map_layers import (
     UnregisteredDatasetError,
@@ -27,7 +23,7 @@ from population_circles.presentation.maps.presentation_config import (
     load as load_presentation_config,
 )
 from population_circles.presentation.maps.source_selection import registered_map_sources
-from test_render_map import (
+from population_circles_test_support import (
     DATASET,
     PROSE,
     REGISTRY,
@@ -74,7 +70,7 @@ def test_the_registered_coastline_uses_its_registry_path_and_credit(
 
     assert path.is_file()
     assert coastline.bounds == (-20, 0, 20, 0)
-    assert credit == citation(REGISTRY, COASTLINE_DATASET)
+    assert credit == citation(REGISTRY, coastline_dataset_key())
 
 
 def test_registered_map_sources_use_the_global_default_and_country_override() -> None:

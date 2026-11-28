@@ -1,6 +1,3 @@
-# pyright: reportPrivateUsage=false
-# These tests intentionally exercise private implementation details.
-
 from typing import Any
 
 import pytest
@@ -14,9 +11,6 @@ from population_circles.documents.result_document import (
     MissingTableError,
     UnsupportedDocumentError,
     circle_of,
-)
-from population_circles.documents.result_document import (
-    _SweepRecords as SweepRecords,
 )
 
 # Every fixture below is a dictionary, never a file: the renderer's input is one JSON path and its
@@ -328,20 +322,15 @@ def test_present_empty_country_breakdowns_are_valid_and_sweep_stays_not_drawable
     assert answer.caption.country_breakdown is not None
     assert answer.caption.country_breakdown.entries == []
 
-    sweep = SweepRecords.model_validate(
-        {"records": [{**searched()["circle"], "country_breakdown": breakdown()}]}
-    )
-    assert sweep.records[0].country_breakdown is not None
-    assert sweep.records[0].territory_share is None
-    measured_record = {
-        **searched()["circle"],
-        "territory_share": MEASURED_TERRITORY_SHARE,
-    }
-    assert (
-        SweepRecords.model_validate({"records": [measured_record]}).records[0].territory_share
-        == MEASURED_TERRITORY_SHARE
-    )
     assert "sweep" not in CIRCLE_KINDS
+    with pytest.raises(UnsupportedDocumentError) as caught:
+        circle_of(
+            envelope(
+                "sweep",
+                {"records": [{**searched()["circle"], "country_breakdown": breakdown()}]},
+            )
+        )
+    assert caught.value.kind == "sweep"
 
 
 def test_country_breakdown_rejects_duplicate_ids_and_ratios_above_one() -> None:

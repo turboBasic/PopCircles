@@ -11,10 +11,8 @@ import pytest
 from population_circles.infrastructure.geodata.dataset_registry import (
     PopulationRaster,
     Registry,
-    load,
-)
-from population_circles.infrastructure.geodata.dataset_registry import (
     _parse as parse,
+    load,
 )
 from repo_tools import fetch_data
 from repo_tools.fetch_data import FetchError, acquire

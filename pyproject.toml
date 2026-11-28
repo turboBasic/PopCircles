@@ -99,6 +99,7 @@ ignore = [
 ]
 
 [tool.ruff.lint.isort]
+combine-as-imports = true
 known-first-party = ["population_circles", "repo_tools"]
 
 [tool.pyright]

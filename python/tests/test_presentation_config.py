@@ -7,11 +7,7 @@ import pytest
 
 from population_circles.presentation.maps.presentation_config import (
     _PRESENTATION_CONFIG as PRESENTATION_CONFIG,
-)
-from population_circles.presentation.maps.presentation_config import (
     _parse as parse,
-)
-from population_circles.presentation.maps.presentation_config import (
     load,
 )
 

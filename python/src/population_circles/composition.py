@@ -29,9 +29,11 @@ from population_circles.infrastructure.geodata.country_boundaries import (
     load_map_boundaries,
 )
 from population_circles.infrastructure.geodata.dataset_registry import load
-from population_circles.presentation.gallery import output as gallery_output
-from population_circles.presentation.gallery import page_data as gallery_page_data
-from population_circles.presentation.gallery import rendering as gallery_rendering
+from population_circles.presentation.gallery import (
+    output as gallery_output,
+    page_data as gallery_page_data,
+    rendering as gallery_rendering,
+)
 from population_circles.presentation.maps import render_map, source_selection
 from population_circles.presentation.maps.presentation_config import (
     load as load_presentation_config,

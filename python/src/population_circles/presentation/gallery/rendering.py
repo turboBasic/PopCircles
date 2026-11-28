@@ -13,8 +13,7 @@ from typing import cast
 from uuid import uuid4
 
 import matplotlib as mpl
-from matplotlib import font_manager
-from matplotlib import pyplot as plt
+from matplotlib import font_manager, pyplot as plt
 from matplotlib.figure import Figure
 from shapely.geometry.base import BaseGeometry
 

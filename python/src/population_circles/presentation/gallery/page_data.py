@@ -8,8 +8,6 @@ from PIL import Image
 
 from population_circles.application.use_cases.country_sweep import (
     FigureCaption as _FigureCaption,
-)
-from population_circles.application.use_cases.country_sweep import (
     GalleryFigure,
 )
 
