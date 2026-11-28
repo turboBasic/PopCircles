@@ -1,34 +1,34 @@
-# pyright: reportPrivateUsage=false
-# These tests intentionally exercise private implementation details.
+from typing import Any
 
 import pytest
 
-from population_circles.documents.result_document import (
-    Answer,
-    _Settlement as Settlement,
-    circle_of,
-)
+from population_circles.documents.result_document import Answer, circle_of
 from population_circles.presentation.maps.render_map import title_of
-from test_render_map import CENTRE_LAT, CENTRE_LON, country_result_document, document
-
-DEFAULT_SETTLEMENT = Settlement(
-    name="Fixture Place",
-    country="Fixture Country",
-    distance_km=12.345,
-    short_form=False,
+from population_circles_test_support import (
+    CENTRE_LAT,
+    CENTRE_LON,
+    country_result_document,
+    document,
 )
+
+DEFAULT_SETTLEMENT = {
+    "name": "Fixture Place",
+    "country": "Fixture Country",
+    "distance_km": 12.345,
+    "short_form": False,
+}
 
 
 def answer_with_settlement(
     *,
     latitude: float = CENTRE_LAT,
     longitude: float = CENTRE_LON,
-    settlement: Settlement | None = DEFAULT_SETTLEMENT,
+    settlement: dict[str, Any] | None = DEFAULT_SETTLEMENT,
 ) -> Answer:
     payload = document()
     payload["result"]["centre"] = {"lat": latitude, "lon": longitude}
     if settlement is not None:
-        payload["result"]["nearest_settlement"] = settlement.model_dump()
+        payload["result"]["nearest_settlement"] = settlement
     return circle_of(payload)
 
 
@@ -38,9 +38,12 @@ def answer_with_settlement(
         (
             CENTRE_LAT,
             CENTRE_LON,
-            Settlement(
-                name="Fixture Place", country="Fixture Country", distance_km=10, short_form=True
-            ),
+            {
+                "name": "Fixture Place",
+                "country": "Fixture Country",
+                "distance_km": 10,
+                "short_form": True,
+            },
             (
                 "1,000 km circle holding 16% of the population (1,254,363,868 people); "
                 "Center: 25.1250, 79.7080"
@@ -49,9 +52,12 @@ def answer_with_settlement(
         (
             CENTRE_LAT,
             CENTRE_LON,
-            Settlement(
-                name="Fixture Place", country="Fixture Country", distance_km=500, short_form=False
-            ),
+            {
+                "name": "Fixture Place",
+                "country": "Fixture Country",
+                "distance_km": 500,
+                "short_form": False,
+            },
             (
                 "1,000 km circle holding 16% of the population (1,254,363,868 people); "
                 "Center: 25.1250, 79.7080"
@@ -69,12 +75,12 @@ def answer_with_settlement(
         (
             -12.345,
             -0.5,
-            Settlement(
-                name="Fixture Place",
-                country="Fixture Country",
-                distance_km=12.345,
-                short_form=False,
-            ),
+            {
+                "name": "Fixture Place",
+                "country": "Fixture Country",
+                "distance_km": 12.345,
+                "short_form": False,
+            },
             (
                 "1,000 km circle holding 16% of the population (1,254,363,868 people); "
                 "Center: -12.3450, -0.5000"
@@ -85,7 +91,7 @@ def answer_with_settlement(
 def test_figure_title_uses_the_answer_centre_without_settlement_details(
     latitude: float,
     longitude: float,
-    settlement: Settlement | None,
+    settlement: dict[str, Any] | None,
     expected: str,
 ) -> None:
     answer = answer_with_settlement(latitude=latitude, longitude=longitude, settlement=settlement)
@@ -94,12 +100,12 @@ def test_figure_title_uses_the_answer_centre_without_settlement_details(
 
 def test_long_figure_place_stays_in_the_one_line_title() -> None:
     answer = answer_with_settlement(
-        settlement=Settlement(
-            name="An exceptionally long settlement name that should wrap rather than clip",
-            country="A country with a long descriptive name",
-            distance_km=125,
-            short_form=False,
-        ),
+        settlement={
+            "name": "An exceptionally long settlement name that should wrap rather than clip",
+            "country": "A country with a long descriptive name",
+            "distance_km": 125,
+            "short_form": False,
+        },
     )
     title = title_of(answer)
     assert "\n" not in title
@@ -108,7 +114,7 @@ def test_long_figure_place_stays_in_the_one_line_title() -> None:
 
 def test_country_figure_title_uses_nested_nearest_settlement() -> None:
     payload = country_result_document()
-    payload["result"]["circle"]["nearest_settlement"] = DEFAULT_SETTLEMENT.model_dump()
+    payload["result"]["circle"]["nearest_settlement"] = DEFAULT_SETTLEMENT
 
     title = title_of(circle_of(payload))
 

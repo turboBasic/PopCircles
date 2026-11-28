@@ -1,5 +1,4 @@
 # pyright: reportPrivateUsage=false
-# These tests intentionally exercise private implementation details.
 
 import xml.etree.ElementTree as ET
 from io import BytesIO
@@ -13,10 +12,9 @@ from population_circles.domain.geography import HALF_TURN_DEG, POLE_LAT, Geograp
 from population_circles.presentation import cli
 from population_circles.presentation.maps import animated_globe
 from population_circles.presentation.maps.animated_globe import (
+    RenderOptions,
     _parse_svg as parse_svg,
-    _render_gif as render_gif,
-    _render_latitude_sequence as render_latitude_sequence,
-    _render_svg_sprite as render_svg_sprite,
+    render_command,
 )
 
 SVG = "http://www.w3.org/2000/svg"
@@ -50,11 +48,13 @@ def test_render_latitude_sequence_crosses_poles_without_flipping(
 
     monkeypatch.setattr(animated_globe, "_render_globe", capture_render)
 
-    sequence = render_latitude_sequence(
-        GeographicCoordinate(lat=0, lon=20),
-        tmp_path / "earth-globe-72.svg",
-        8,
-        detalization=0.5,
+    sequence = render_command(
+        RenderOptions(
+            centre=GeographicCoordinate(lat=0, lon=20),
+            output=tmp_path / "earth-globe-72.svg",
+            latitude_steps=8,
+            detalization=0.5,
+        )
     )
 
     assert (rendered[0][0], rendered[0][1], rendered[0][2]) == (0, 20, 0)
@@ -88,12 +88,31 @@ def test_center_rejects_poles(latitude: float) -> None:
         animated_globe.parse_center(f"{latitude},20")
 
 
-def test_render_svg_sprite_preserves_frames_and_shared_attribution(tmp_path: Path) -> None:
-    write_frame(tmp_path / "globe-01.svg", "#4CDD9F")
-    write_frame(tmp_path / "globe-02.svg", "#4CDD9F")
+def test_render_svg_sprite_preserves_frames_and_shared_attribution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def render_frame(
+        _centre: GeographicCoordinate,
+        output: Path,
+        _detalization: float,
+        _rotation: float,
+    ) -> None:
+        write_frame(output, "#4CDD9F")
+
+    monkeypatch.setattr(animated_globe, "_render_globe", render_frame)
     output = tmp_path / "globe.svg"
 
-    render_svg_sprite(tmp_path / "globe-02.svg", output)
+    assert (
+        render_command(
+            RenderOptions(
+                GeographicCoordinate(lat=0, lon=0),
+                output,
+                svg_sprite=True,
+                latitude_steps=2,
+            )
+        )
+        == output
+    )
 
     root = ET.parse(output).getroot()
     symbols = root.findall(f"{{{SVG}}}symbol")
@@ -110,23 +129,6 @@ def test_render_svg_sprite_preserves_frames_and_shared_attribution(tmp_path: Pat
         "evenodd",
         "evenodd",
     ]
-
-
-@pytest.mark.parametrize(
-    ("sequence_svg", "svg_sprite"),
-    [(None, None), (Path("sequence-02.svg"), Path("sprite.svg"))],
-)
-def test_render_gif_requires_exactly_one_source(
-    tmp_path: Path,
-    sequence_svg: Path | None,
-    svg_sprite: Path | None,
-) -> None:
-    with pytest.raises(ValueError, match="exactly one"):
-        render_gif(
-            tmp_path / "out.gif",
-            sequence_svg,
-            svg_sprite=svg_sprite,
-        )
 
 
 @pytest.mark.parametrize("source_kind", ["sequence", "sprite"])
@@ -152,22 +154,39 @@ def test_render_gif_preserves_source_frame_order(
         return png_bytes
 
     monkeypatch.setattr("resvg_py.svg_to_bytes", svg_to_bytes)
+
+    def render_frame(
+        _centre: GeographicCoordinate,
+        path: Path,
+        _detalization: float,
+        _rotation: float,
+    ) -> None:
+        write_frame(path, "#111111" if path.stem.endswith("01") else "#222222")
+
     if source_kind == "sequence":
-        first = tmp_path / "globe-01.svg"
-        second = tmp_path / "globe-02.svg"
-        write_frame(first, "#111111")
-        write_frame(second, "#222222")
-        render_gif(tmp_path / "out.gif", second)
-        assert calls == [str(first), str(second)]
-    else:
-        sprite = tmp_path / "globe.svg"
-        sprite.write_text(
-            f'<svg xmlns="{SVG}"><symbol id="b" viewBox="0 0 512 512">'
-            '<circle fill="#111111"/></symbol><symbol id="a" viewBox="0 0 512 512">'
-            '<circle fill="#222222"/></symbol></svg>',
-            encoding="utf-8",
+        monkeypatch.setattr(animated_globe, "_render_globe", render_frame)
+        output = tmp_path / "globe.svg"
+        render_command(
+            RenderOptions(
+                GeographicCoordinate(lat=0, lon=0),
+                output,
+                output_gif=tmp_path / "out.gif",
+                latitude_steps=2,
+            )
         )
-        render_gif(tmp_path / "out.gif", svg_sprite=sprite)
+        assert calls == [str(tmp_path / "globe-01.svg"), str(tmp_path / "globe-02.svg")]
+    else:
+        monkeypatch.setattr(animated_globe, "_render_globe", render_frame)
+        output = tmp_path / "globe.svg"
+        render_command(
+            RenderOptions(
+                GeographicCoordinate(lat=0, lon=0),
+                output,
+                output_gif=tmp_path / "out.gif",
+                svg_sprite=True,
+                latitude_steps=2,
+            )
+        )
         assert 'fill="#111111"' in calls[0]
         assert 'fill="#222222"' in calls[1]
 

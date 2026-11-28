@@ -17,7 +17,7 @@ from population_circles.application.use_cases.circle_result import (
 from population_circles.documents.result_document import Answer
 from population_circles.infrastructure import popcircles_cli
 from population_circles.infrastructure.file_publishing import write_bytes_atomically
-from test_circle_document import DATASET, SEARCHED_SHARE, envelope, searched
+from population_circles_test_support import DATASET, SEARCHED_SHARE, envelope, searched
 
 
 @pytest.fixture

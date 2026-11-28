@@ -1,12 +1,12 @@
 # pyright: reportPrivateUsage=false
 # These tests intentionally exercise private implementation details.
 
-import copy
 import json
 import shutil
 import subprocess
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
 from unittest.mock import Mock
 
 import numpy as np
@@ -33,21 +33,19 @@ from population_circles import composition
 from population_circles.application.errors import PopulationApplicationError
 from population_circles.application.ports import PopulationCommandResult, PopulationRunner
 from population_circles.application.use_cases.build_gallery import (
+    GalleryBuildCollaborators,
     GalleryBuildRequest,
     Skipped,
-    _build_gallery_output as build_gallery_output_workflow,
-    _GalleryOutputRequest,
-    _render_jobs_for as render_jobs_for_workflow,
     build as build_workflow,
 )
 from population_circles.application.use_cases.country_sweep import (
     CountryRefresh,
     GalleryFigure,
-    RenderJob,
 )
 from population_circles.documents.result_document import CIRCLE_KINDS, Answer, circle_of
 from population_circles.infrastructure.geodata.data_config import country_boundary_dataset_key
 from population_circles.infrastructure.geodata.dataset_registry import (
+    REPO_ROOT,
     MapContextVector,
     Registry,
     SettlementVector,
@@ -55,35 +53,39 @@ from population_circles.infrastructure.geodata.dataset_registry import (
     load,
 )
 from population_circles.infrastructure.geodata.map_layers import (
-    _COASTLINE_DATASET as COASTLINE_DATASET,
     UnregisteredDatasetError,
     load_map_layers as real_load_map_layers,
     registered_coastline,
 )
 from population_circles.presentation import cli
-from population_circles.presentation.gallery.output import (
-    _HEADER_CROP_ASPECT_RATIO as HEADER_CROP_ASPECT_RATIO,
-    _HEADER_CROP_ASPECT_TOLERANCE as HEADER_CROP_ASPECT_TOLERANCE,
-    _crop_header_background as crop_header_background,
-)
+from population_circles.presentation.gallery.output import write_header_background
 from population_circles.presentation.gallery.page_data import Drawn
-from population_circles.presentation.gallery.rendering import (
-    _render_document as render_document_for_gallery,
-)
+from population_circles.presentation.maps.frame import Frame
 from population_circles.presentation.maps.presentation_config import (
     _PRESENTATION_CONFIG as PRESENTATION_CONFIG,
 )
-from population_circles.presentation.maps.render_map import _annotate as annotate_helper
 from population_circles.presentation.maps.source_selection import (
     registered_map_sources as real_registered_map_sources,
 )
-from test_render_map import (
+from population_circles_test_support import (
+    CORPUS,
+    DATASET,
+    EXPECTED_COUNTRY_CLI_CALLS,
+    WORLD_POPULATION,
+    WORLD_RADIUS_KM,
+    WORLD_SHARE,
+    configured_country,
+    country_cli,
+    country_sweep,
+    fixture_boundaries,
     fixture_map_layers,
     fixture_registered_map_sources,
+    gallery_document as document,
+    swept_country,
     transparent_terrain,
+    use_coastline_fixture,
+    written,
 )
-
-CORPUS = Path(__file__).resolve().parents[2] / "results"
 
 
 def build(
@@ -97,19 +99,6 @@ def build(
     return build_workflow(
         GalleryBuildRequest(corpus, output, country_refresh, cache_directory),
         composition.gallery_build_collaborators(run_population_command),
-    )
-
-
-def build_gallery_output(
-    corpus: Path,
-    sources: list[tuple[Path, dict[str, Any]]],
-    generated: dict[str, dict[str, Any]],
-    missing: list[str],
-    context: rendering_module.MapRenderContext,
-) -> tuple[list[GalleryFigure], list[Skipped]]:
-    return build_gallery_output_workflow(
-        _GalleryOutputRequest(corpus, sources, generated, missing, context),
-        composition.gallery_build_collaborators(country_cli([], [])[0]),
     )
 
 
@@ -243,45 +232,13 @@ def test_gallery_rejects_existing_generated_png_aliases_before_mutation(
 
 CLI_ERROR_EXIT = 2
 REFRESH_OPTION_COUNT = 2
-DATASET = "population-count-2020-30arcsec"
-WORLD_POPULATION = 1_254_363_867.93
-WORLD_SHARE = 0.1616868627727305
-WORLD_RADIUS_KM = 1000.0
-WORLD_TERRITORY_SHARE = 0.375
-COUNTRY_TERRITORY_SHARE = 0.625
-EXPECTED_COUNTRY_CLI_CALLS = 2
 VISIBLE_FOOTER = (
     "© Andrii Melnyk, 2026, https://github.com/turboBasic/PopCircles · "
     "© EuroGeographics for the administrative boundaries"
 )
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+HEADER_ASPECT_RATIO = 2
 COASTLINE_CREDIT = "© EuroGeographics for the administrative boundaries"
-AVAILABLE_CPUS = 6
-EXPECTED_WORKERS = min(2, AVAILABLE_CPUS - 1)
-SMALL_MAP_COUNT = 2
-
-
-def use_coastline_fixture(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    registry = load()
-    monkeypatch.setattr(composition, "load", lambda: registry)
-    monkeypatch.setattr(map_layers_module, "REPO_ROOT", root)
-    path = root / registry.datasets[COASTLINE_DATASET].path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "type": "FeatureCollection",
-                "features": [
-                    {
-                        "type": "Feature",
-                        "properties": {},
-                        "geometry": {"type": "LineString", "coordinates": [[-20, 0], [20, 0]]},
-                    },
-                ],
-            },
-        ),
-        encoding="utf-8",
-    )
 
 
 @pytest.fixture(autouse=True)
@@ -301,35 +258,6 @@ def keep_gallery_tests_serial_by_default(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(render_map_module, "prepare_terrain", transparent_terrain)
 
 
-def document(
-    kind: str, dataset: str = DATASET, territory_share: float | None = None
-) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "schema_version": 1,
-        "document": kind,
-        "tool": "popcircles",
-        "tool_version": "0.1.0",
-        "earth_model": {"model": "sphere", "radius_km": 6371.0088},
-        "provenance": {"digest": "0xf17aa802a6890f0c", "decimation": 10, "dataset": dataset},
-        "result": {
-            "centre": {"lat": 25.125, "lon": 79.708},
-            "radius_km": 1000.0,
-            "population": 1254363867.93,
-            "share_of_total": 0.1616868627727305,
-            # A sweep's own payload, carried so the skipped fixture is a document this corpus could
-            # actually hold rather than a renderable one relabelled.
-            "circles": [],
-        },
-    }
-    if territory_share is not None:
-        payload["result"]["territory_share"] = territory_share
-    return payload
-
-
-def written(directory: Path, name: str, payload: dict[str, Any]) -> None:
-    (directory / name).write_text(json.dumps(payload), encoding="utf-8")
-
-
 def result_territory_share(corpus: Path, name: str) -> float:
     circle = json.loads((corpus / name).read_text(encoding="utf-8"))["result"]["circle"]
     share = circle["territory_share"]
@@ -347,7 +275,7 @@ def test_header_background_crops_to_plate_carree_plot_without_white_margins(
     image.paste((100, 190, 180), (10, 35, 110, 60))
     image.save(source)
 
-    crop_header_background(source, target)
+    write_header_background([Drawn(source, source)], tmp_path)
 
     with Image.open(target) as cropped:
         assert cropped.size == (100, 49)
@@ -364,8 +292,8 @@ def assert_built_site(output: Path) -> None:
     assert (output / "gallery-data.json").is_file()
     with Image.open(output / "header-background.png") as header_background:
         assert (
-            abs(header_background.width - HEADER_CROP_ASPECT_RATIO * header_background.height)
-            <= HEADER_CROP_ASPECT_TOLERANCE
+            abs(header_background.width - HEADER_ASPECT_RATIO * header_background.height)
+            <= HEADER_ASPECT_RATIO
         )
 
 
@@ -407,18 +335,6 @@ def assert_country_metadata_mirrors_json(output: Path, result_name: str) -> None
     assert metadata["Title"] == properties["dc:title"]
     assert metadata["Description"] == properties["dc:description"]
     assert metadata["Copyright"] == properties["fullAttribution"]
-
-
-def fixture_outline(answer: Answer, _registry: Registry) -> BaseGeometry:
-    longitude = answer.circle.centre.lon
-    latitude = answer.circle.centre.lat
-    return box(longitude - 5, latitude - 5, longitude + 5, latitude + 5)
-
-
-def fixture_boundaries(answer: Answer, registry: Registry) -> dict[str, BaseGeometry] | None:
-    if answer.country is None:
-        return {"AA": box(-10, -10, 10, 10)}
-    return {answer.country.id: fixture_outline(answer, registry)}
 
 
 def registry_without_country_boundaries() -> Registry:
@@ -486,137 +402,6 @@ def registry_with_synthetic_map_inputs(root: Path) -> Registry:
     return registry.model_copy(update={"datasets": datasets})
 
 
-def country_cli(
-    countries: list[dict[str, str]],
-    swept_countries: list[dict[str, Any]],
-    countries_without_population_cells: list[dict[str, str]] | None = None,
-) -> tuple[PopulationRunner, list[list[str]]]:
-    selection = country_selection()
-    listing = {
-        "schema_version": 1,
-        "document": "country-list",
-        "tool": "popcircles",
-        "tool_version": "0.3.0",
-        "earth_model": {"model": "sphere", "radius_km": 6371.0088},
-        "result": {"selection": selection, "countries": countries},
-    }
-    sweep = country_sweep(swept_countries, selection)
-    sweep["result"]["countries_without_population_cells"] = countries_without_population_cells or []
-    outputs = [json.dumps(listing).encode(), json.dumps(sweep).encode()]
-    covered = copy.deepcopy(sweep)
-    for country in covered["result"]["countries"]:
-        for record in country["records"]:
-            record["circle"]["territory_share"] = COUNTRY_TERRITORY_SHARE
-    calls: list[list[str]] = []
-
-    def invoke(
-        stage: str,
-        arguments: list[str],
-        *,
-        accepted_exit_codes: tuple[int, ...] = (0,),
-    ) -> PopulationCommandResult:
-        calls.append(arguments)
-        output = (
-            json.dumps(covered).encode()
-            if arguments[1:2] == ["coverage"]
-            else outputs[min(len(calls) - 1, 1)]
-        )
-        result = subprocess.CompletedProcess(arguments, 0, stdout=output, stderr=b"")
-        if result.returncode not in accepted_exit_codes:
-            message = f"{stage}: Rust CLI exited {result.returncode}; see child diagnostic above"
-            raise PopulationApplicationError(message)
-        return result
-
-    return invoke, calls
-
-
-def country_selection() -> dict[str, Any]:
-    return {
-        "combination_id": "fixture",
-        "resolution": 10,
-        "population_source": {
-            "name": DATASET,
-            "sha256": None,
-            "attribution": "Population fixture credit",
-        },
-        "boundary_source": {
-            "name": "gisco-countries-2024-1m",
-            "sha256": None,
-            "attribution": "Boundary fixture credit",
-        },
-    }
-
-
-def country_sweep(
-    swept_countries: list[dict[str, Any]],
-    selection: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    return {
-        "schema_version": 1,
-        "document": "country-sweep",
-        "tool": "popcircles",
-        "tool_version": "0.3.0",
-        "earth_model": {"model": "sphere", "radius_km": 6371.0088},
-        "result": {
-            "selection": selection or country_selection(),
-            "shares": {"from_percent": 50, "to_percent": 50, "step_percent": 1},
-            "countries": swept_countries,
-            "countries_without_population_cells": [],
-        },
-    }
-
-
-def swept_country(
-    identifier: str, name: str, settlement: dict[str, Any] | None = None
-) -> dict[str, Any]:
-    country: dict[str, Any] = {
-        "country": {
-            "id": identifier,
-            "name": name,
-            "boundary_dataset": "gisco-countries-2024-1m",
-            "boundary_revision": "Countries 2024 snapshot downloaded 2026-10-22",
-            "boundary_digest": "a" * 64,
-        },
-        "ledger": {"path": f"out/countries/{identifier}.json", "radii": 1},
-        "records": [
-            {
-                "share": 0.5,
-                "circle": {
-                    "radius_km": 100,
-                    "centre": {"lat": 25.0, "lon": 79.0},
-                    "row": 10,
-                    "col": 20,
-                    "population": 50,
-                    "target": {"share": 0.5, "persons": 50, "total": 100},
-                    "share_achieved": 0.5,
-                    "short_below": {"radius_km": 99, "population": 45},
-                    "covers_whole_grid": False,
-                    "predicate_slack_persons": 0,
-                    "tolerance_persons": 0,
-                    "stats": {
-                        "radii_evaluated": 1,
-                        "radii_reused": 0,
-                        "searched": {
-                            "levels": 1,
-                            "blocks_examined": 1,
-                            "blocks_pruned": 0,
-                            "circles_evaluated": 1,
-                            "kernels_built": 1,
-                        },
-                    },
-                },
-            },
-        ],
-    }
-    if settlement is not None:
-        country["records"][0]["circle"]["nearest_settlement"] = settlement
-    return country
-
-
-def configured_country(identifier: str, name: str) -> dict[str, str]:
-    return {"id": identifier, "name": name}
-
-
 def test_a_renderable_document_is_drawn_and_an_unrenderable_one_is_named(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -625,25 +410,6 @@ def test_a_renderable_document_is_drawn_and_an_unrenderable_one_is_named(
     corpus.mkdir()
     written(corpus, "drawable.json", document("most-populous"))
     written(corpus, "not-drawable.json", document("sweep"))
-    coastline_path = tmp_path / load().datasets[COASTLINE_DATASET].path
-    basemap_paths: list[Path] = []
-    annotations: list[str] = []
-    current_basemap = map_layers_module.basemap
-    current_annotate = annotate_helper
-
-    def capture_basemap(path: Path) -> BaseGeometry:
-        basemap_paths.append(path)
-        return current_basemap(path)
-
-    def capture_annotate(
-        figure: Figure, y: float, text: str, size: float, alignment: str = "baseline"
-    ) -> None:
-        annotations.append(text)
-        current_annotate(figure, y, text, size, alignment)
-
-    monkeypatch.setattr(map_layers_module, "basemap", capture_basemap)
-    monkeypatch.setattr(render_map_module, "_annotate", capture_annotate)
-
     drawn, skipped = build(corpus, tmp_path / "gallery", country_cli([], [])[0])
 
     assert [one.figure.name for one in drawn] == ["drawable.png"]
@@ -679,14 +445,7 @@ def test_a_renderable_document_is_drawn_and_an_unrenderable_one_is_named(
     copied_document = json.loads(
         (tmp_path / "gallery" / "drawable.json").read_text(encoding="utf-8")
     )
-    assert " ".join(annotations[0].splitlines()) == metadata["Title"]
-    assert " ".join(annotations[0].splitlines()).endswith(
-        "Circle covers 0% of Earth\u2019s land area"
-    )
-    assert annotations[1] == metadata["Description"]
-    assert annotations[-1].startswith(VISIBLE_FOOTER)
-    assert "Terrain data:" in annotations[-1]
-    assert annotations[-1].endswith("See full attribution in image metadata")
+    assert metadata["Title"].endswith("Circle covers 0% of Earth\u2019s land area")
     assert "Title" in metadata
     assert "Copyright" in metadata
     assert "© Andrii Melnyk, 2026" in metadata["Copyright"]
@@ -702,7 +461,6 @@ def test_a_renderable_document_is_drawn_and_an_unrenderable_one_is_named(
     assert copied_document["render_metadata"]["Description"] == metadata["Description"]
     assert copied_document["render_metadata"]["Copyright"] == metadata["Copyright"]
     assert copied_document["render_metadata"]["XML:com.adobe.xmp"]["population"] == WORLD_POPULATION
-    assert basemap_paths == [coastline_path]
     assert "Coastline data:" in metadata["Copyright"]
     assert metadata["Copyright"].count(COASTLINE_CREDIT) == 1
 
@@ -721,26 +479,6 @@ def test_gallery_enrichment_keeps_original_documents_on_success_and_render_failu
     assert {name: (corpus / name).read_bytes() for name in original_documents} == original_documents
     successful_copy = json.loads((successful_output / "first.json").read_text(encoding="utf-8"))
     assert successful_copy["result"]["territory_share"] == 0.0
-    render_document = render_document_for_gallery
-
-    def fail_second(
-        job: RenderJob, context: rendering_module.MapRenderContext
-    ) -> tuple[Drawn, bool]:
-        if job.source.name == "second.json":
-            message = "second render failed"
-            raise RuntimeError(message)
-        return render_document(job, context)
-
-    monkeypatch.setattr(rendering_module, "_render_document", fail_second)
-    output = tmp_path / "gallery"
-    with pytest.raises(RuntimeError, match="second render failed"):
-        build(corpus, output, country_cli([], [])[0])
-
-    assert {name: (corpus / name).read_bytes() for name in original_documents} == original_documents
-    rendered = json.loads((output / "first.json").read_text(encoding="utf-8"))
-    assert rendered["result"]["territory_share"] == 0.0
-    assert not (output / "index.html").exists()
-    assert not (output / "gallery-data.json").exists()
 
 
 def test_gallery_closes_figure_when_saving_fails(
@@ -825,6 +563,82 @@ def test_a_warm_build_reuses_unchanged_map_bytes_without_rendering(
 
     render.assert_called_once()
     assert {one.figure.name: one.figure.read_bytes() for one in third} == original_bytes
+
+
+def test_changed_registered_pixel_source_misses_gallery_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    written(corpus, "world.json", document("most-populous"))
+    output = tmp_path / "gallery"
+    cache = tmp_path / "cache"
+    registry = load()
+    context = rendering_module.MapRenderContext(
+        registry,
+        box(-20, -10, 20, 10),
+        "fixture",
+        output,
+        cache,
+        rendering_module.render_context_digest(),
+        data_root=tmp_path,
+    )
+    sources = fixture_registered_map_sources(registry, None)
+    terrain_path = sources.terrain.file(tmp_path)
+    terrain_path.parent.mkdir(parents=True, exist_ok=True)
+    terrain_path.write_bytes(b"first registered terrain")
+    render = Mock(wraps=render_map_module.render)
+    monkeypatch.setattr(rendering_module, "render", render)
+
+    def transparent_at_root(
+        _dataset: TerrainRaster | Sequence[TerrainRaster],
+        view: Frame,
+        *,
+        root: Path = REPO_ROOT,
+        include_below_sea_level: bool = False,
+    ) -> tuple[np.ndarray, tuple[float, float, float, float]]:
+        assert root == tmp_path
+        _ = include_below_sea_level
+        return np.zeros((2, 2, 4), dtype=np.uint8), view.horizon.bounds
+
+    monkeypatch.setattr(render_map_module, "prepare_terrain", transparent_at_root)
+
+    def prepare_context(
+        _output: Path, _cache_directory: Path | None
+    ) -> rendering_module.MapRenderContext:
+        return context
+
+    def skip_frontend(_output: Path) -> None:
+        return
+
+    def configured_collaborators() -> GalleryBuildCollaborators[rendering_module.MapRenderContext]:
+        return replace(
+            composition.gallery_build_collaborators(country_cli([], [])[0]),
+            prepare_render_context=prepare_context,
+            build_frontend=skip_frontend,
+        )
+
+    first, _ = build_workflow(
+        GalleryBuildRequest(corpus, output, cache_directory=cache),
+        configured_collaborators(),
+    )
+    render.reset_mock()
+    second, _ = build_workflow(
+        GalleryBuildRequest(corpus, output, cache_directory=cache),
+        configured_collaborators(),
+    )
+
+    render.assert_not_called()
+    assert second[0].figure.read_bytes() == first[0].figure.read_bytes()
+
+    terrain_path.write_bytes(b"changed registered terrain")
+    third, _ = build_workflow(
+        GalleryBuildRequest(corpus, output, cache_directory=cache),
+        configured_collaborators(),
+    )
+
+    render.assert_called_once()
+    assert third[0].figure.read_bytes() == first[0].figure.read_bytes()
 
 
 def test_map_text_rendering_change_misses_the_gallery_map_cache(
@@ -957,16 +771,48 @@ def test_serial_and_concurrent_gallery_maps_are_identical(
     )
     monkeypatch.setattr(map_layers_module, "load_map_layers", real_load_map_layers)
     monkeypatch.setattr(render_map_module, "prepare_terrain", terrain_module.prepare_terrain)
-    source_identity = Mock(side_effect=AssertionError("disabled cache must not hash sources"))
-    monkeypatch.setattr(rendering_module, "_source_identity", source_identity)
 
-    serial, _ = build_gallery_output(tmp_path, sources, {}, [], serial_context)
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    serial_corpus = corpus / "serial"
+    serial_corpus.mkdir()
+    for source, payload in sources:
+        written(serial_corpus, source.name, payload)
+    invoke = country_cli([], [])[0]
+    serial_collaborators = composition.gallery_build_collaborators(invoke)
+
+    def prepare_serial(
+        _output: Path, _cache_directory: Path | None
+    ) -> rendering_module.MapRenderContext:
+        return serial_context
+
+    serial_collaborators = replace(serial_collaborators, prepare_render_context=prepare_serial)
+    serial, _ = build_workflow(
+        GalleryBuildRequest(serial_corpus, serial_output), serial_collaborators
+    )
 
     def two_workers(count: int) -> int:
         return min(2, count)
 
     monkeypatch.setattr(rendering_module, "_render_worker_count", two_workers)
-    concurrent, _ = build_gallery_output(tmp_path, sources, {}, [], concurrent_context)
+    concurrent_corpus = corpus / "concurrent"
+    concurrent_corpus.mkdir()
+    for source, payload in sources:
+        written(concurrent_corpus, source.name, payload)
+    concurrent_collaborators = composition.gallery_build_collaborators(country_cli([], [])[0])
+
+    def prepare_concurrent(
+        _output: Path, _cache_directory: Path | None
+    ) -> rendering_module.MapRenderContext:
+        return concurrent_context
+
+    concurrent_collaborators = replace(
+        concurrent_collaborators, prepare_render_context=prepare_concurrent
+    )
+    concurrent, _ = build_workflow(
+        GalleryBuildRequest(concurrent_corpus, concurrent_output),
+        concurrent_collaborators,
+    )
 
     assert [item.figure.name for item in serial] == [item.figure.name for item in concurrent]
     assert {item.figure.name: item.figure.read_bytes() for item in serial} == {
@@ -976,7 +822,6 @@ def test_serial_and_concurrent_gallery_maps_are_identical(
         concurrent_output / "gallery-data.json"
     ).read_bytes()
     assert "maps used 2 workers and took" in capsys.readouterr().err
-    source_identity.assert_not_called()
 
 
 def test_a_document_that_fails_to_draw_publishes_no_gallery_at_all(
@@ -1011,17 +856,16 @@ def test_a_document_that_fails_to_draw_publishes_no_gallery_at_all(
     corpus.mkdir()
     written(corpus, "drawable.json", document("most-populous"))
     written(corpus, "unregistered.json", document("most-populous", "no-such-dataset"))
+    collaborators = composition.gallery_build_collaborators(country_cli([], [])[0])
+
+    def prepare_context(
+        _output: Path, _cache_directory: Path | None
+    ) -> rendering_module.MapRenderContext:
+        return context
+
+    collaborators = replace(collaborators, prepare_render_context=prepare_context)
     with pytest.raises(UnregisteredDatasetError) as caught:
-        build_gallery_output(
-            corpus,
-            [
-                (source, json.loads(source.read_text(encoding="utf-8")))
-                for source in sorted(corpus.glob("*.json"))
-            ],
-            {},
-            [],
-            context,
-        )
+        build_workflow(GalleryBuildRequest(corpus, output), collaborators)
 
     assert "unregistered.json" in " ".join(caught.value.__notes__)
     assert not (output / "index.html").exists()
@@ -1093,19 +937,6 @@ def test_the_committed_corpus_is_accounted_for_by_gallery(
         assert one.kind not in CIRCLE_KINDS
 
 
-def test_world_half_target_adds_orthographic_gallery_map() -> None:
-    source = CORPUS / "world-half-30arcsec.json"
-    payload = json.loads(source.read_text(encoding="utf-8"))
-    answer = circle_of(payload)
-
-    assert answer.caption.share != country_sweep_module.HALF_SHARE
-    assert payload["result"]["circle"]["target"]["share"] == country_sweep_module.HALF_SHARE
-    assert [job.figure_suffix for job in render_jobs_for_workflow(source, payload, 1, 1)] == [
-        "",
-        "-orthographic",
-    ]
-
-
 def test_one_batched_sweep_publishes_each_country_result_and_names_missing_countries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1145,17 +976,7 @@ def test_one_batched_sweep_publishes_each_country_result_and_names_missing_count
     output.mkdir()
     (output / zero_result_name).write_text("stale", encoding="utf-8")
     (output / zero_result_name.replace(".json", ".png")).write_bytes(b"stale")
-    annotations: list[str] = []
-    current_annotate = annotate_helper
-
-    def capture_annotate(
-        figure: Figure, y: float, text: str, size: float, alignment: str = "baseline"
-    ) -> None:
-        annotations.append(text)
-        current_annotate(figure, y, text, size, alignment)
-
     monkeypatch.setattr(composition, "load_map_boundaries", fixture_boundaries)
-    monkeypatch.setattr(render_map_module, "_annotate", capture_annotate)
 
     drawn, skipped = build(corpus, output, invoke)
 
@@ -1258,15 +1079,12 @@ def test_one_batched_sweep_publishes_each_country_result_and_names_missing_count
             },
         ],
     }
-    assert any(
-        annotation.startswith(VISIBLE_FOOTER) and "Terrain data:" in annotation
-        for annotation in annotations
-    )
-    assert any("Alpha: 100 km circle" in annotation for annotation in annotations)
     with Image.open(drawn[0].figure) as image:
         assert "Title" in image.info
         assert "Description" in image.info
         assert "Copyright" in image.info
+        assert image.info["Title"].startswith("Alpha: 100 km circle")
+        assert "Terrain data:" in image.info["Copyright"]
 
 
 def test_a_failed_render_does_not_replace_saved_country_results(

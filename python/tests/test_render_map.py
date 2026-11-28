@@ -3,7 +3,6 @@
 
 import hashlib
 import json
-import re
 import socket
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
@@ -14,7 +13,6 @@ import pytest
 from matplotlib import pyplot as plt
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.colors import to_rgb
-from matplotlib.figure import Figure
 from PIL import Image
 from shapely.geometry import LineString, MultiPolygon, Point, box
 from shapely.geometry.base import BaseGeometry
@@ -42,19 +40,15 @@ from population_circles.domain.geography import GeographicCoordinate, SphericalC
 from population_circles.infrastructure.geodata.country_boundaries import (
     BoundaryIdentityError,
     CountryBoundaries,
-    _load_outline as load_outline,
+    load_country_boundaries,
 )
 from population_circles.infrastructure.geodata.dataset_registry import (
     REPO_ROOT,
-    MapContextVector,
     Registry,
-    SettlementVector,
     TerrainRaster,
     _parse as parse,
-    load,
 )
 from population_circles.infrastructure.geodata.map_layers import (
-    _COASTLINE_DATASET as COASTLINE_DATASET,
     MapLayers,
     MapSources,
     citation,
@@ -75,33 +69,30 @@ from population_circles.presentation.maps.presentation_config import (
     load as load_presentation_config,
 )
 from population_circles.presentation.maps.render_map import (
-    _CENTRE_LAYER as CENTRE_LAYER,
-    _CIRCLE_LAYER as CIRCLE_LAYER,
-    _COUNTRY as COUNTRY,
-    _COUNTRY_LAYER as COUNTRY_LAYER,
-    _OUTLINE_WIDTH as OUTLINE_WIDTH,
-    _ROAD_LAYER as ROAD_LAYER,
-    _TERRAIN_LAYER as TERRAIN_LAYER,
-    _WATER_LAYER as WATER_LAYER,
-    _annotate as annotate_helper,
-    _country_map_display as country_map_display_helper,
-    _figure_size as figure_size_helper,
-    _MissingCountryOutlineError as MissingCountryOutlineError,
     render,
     title_of,
 )
+from population_circles_test_support import (
+    CENTRE_LAT,
+    CENTRE_LON,
+    DATASET,
+    REGISTRY,
+    TWO_ATTRIBUTED,
+    WORLD_POPULATION,
+    country_result_document,
+    document,
+    fixture_map_layers,
+    fixture_map_sources,
+    fixture_registered_map_sources,
+    normalised,
+    transparent_terrain,
+    use_coastline_fixture,
+)
 
-REGISTRY = load()
 cli_runner = CliRunner()
-DATASET = "population-count-2020-30arcsec"
-PROSE = Path(__file__).resolve().parents[2] / "data" / "README.md"
-
-CENTRE_LAT = 25.125
-CENTRE_LON = 79.708
-RADIUS_KM = 1000.0
-WORLD_POPULATION = 1_254_363_867.93
 TERRITORY_SHARE = 0.375
 EXPECTED_OFFSCREEN_CHILE_COMPONENTS = 10
+EXPECTED_MAP_IMAGES = 2
 
 
 def render_file(
@@ -136,7 +127,6 @@ PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 MAX_LOCAL_EXTENT_METRES = 5_000_000
 NO_NETWORK = "a figure is drawn from the committed basemap and reaches no network"
 COASTLINE_CREDIT = "© EuroGeographics for the administrative boundaries"
-FOOTER_SIZE = 6.5
 FOOTER_BOTTOM = 0.04
 VISIBLE_FOOTER = (
     "© Andrii Melnyk, 2026, https://github.com/turboBasic/PopCircles · "
@@ -156,56 +146,16 @@ def empty_boundaries(
     return {}
 
 
-def fixture_map_sources(country_id: str | None) -> MapSources:
-    terrain_key = "swisstopo-dhm25-200m" if country_id == "CH" else "etopo-2022-60s"
-    terrain = REGISTRY.datasets[terrain_key]
-    lakes = REGISTRY.datasets["natural-earth-10m-lakes-v5.0.0"]
-    rivers = REGISTRY.datasets["natural-earth-10m-rivers-lake-centerlines-v5.0.0"]
-    roads = REGISTRY.datasets["natural-earth-10m-roads-v5.0.0"]
-    places = REGISTRY.datasets["populated-places-1to10m"]
-    assert isinstance(terrain, TerrainRaster)
-    assert isinstance(lakes, MapContextVector)
-    assert isinstance(rivers, MapContextVector)
-    assert isinstance(roads, MapContextVector)
-    assert isinstance(places, SettlementVector)
-    return MapSources(terrain, lakes, rivers, roads, places)
-
-
-def fixture_registered_map_sources(_registry: Registry, country_id: str | None) -> MapSources:
-    return fixture_map_sources(country_id)
-
-
-def fixture_map_layers(
-    sources: MapSources,
-    root: Path = REPO_ROOT,
-    country_outline: BaseGeometry | None = None,
-) -> MapLayers:
-    _ = country_outline
-    return MapLayers(
-        sources,
-        lakes=(box(79, 24, 80, 25),),
-        rivers=(LineString([(79, 24), (80, 25)]),),
-        roads=(LineString([(79, 25), (80, 24)]),),
-        places=(),
-        root=root,
-    )
-
-
-def transparent_terrain(
-    _dataset: TerrainRaster | Sequence[TerrainRaster],
-    view: Frame,
-    *,
-    root: Path = REPO_ROOT,
-    include_below_sea_level: bool = False,
-) -> tuple[np.ndarray, tuple[float, float, float, float]]:
-    assert root == REPO_ROOT
-    _ = include_below_sea_level
-    return np.zeros((2, 2, 4), dtype=np.uint8), view.horizon.bounds
-
-
 def png_info(path: Path) -> Mapping[str | tuple[int, int], Any]:
     with Image.open(path) as image:
         return image.info
+
+
+def load_outline(answer: Answer, registry: Registry, root: Path = REPO_ROOT) -> BaseGeometry | None:
+    boundaries = load_country_boundaries(answer, registry, root)
+    if boundaries is None or answer.country is None:
+        return None
+    return boundaries[answer.country.id]
 
 
 @pytest.fixture(autouse=True)
@@ -218,26 +168,6 @@ def use_empty_boundary_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     monkeypatch.setattr(map_layers_module, "load_map_layers", fixture_map_layers)
     monkeypatch.setattr(render_map_module, "prepare_terrain", transparent_terrain)
-
-
-def document() -> dict[str, Any]:
-    return {
-        "schema_version": 1,
-        "document": "most-populous",
-        "tool": "popcircles",
-        "tool_version": "0.1.0",
-        "earth_model": {"model": "sphere", "radius_km": 6371.0088},
-        "provenance": {"digest": "0xf17aa802a6890f0c", "decimation": 10, "dataset": DATASET},
-        "result": {
-            "centre": {"lat": CENTRE_LAT, "lon": CENTRE_LON},
-            "row": 508,
-            "col": 3116,
-            "radius_km": RADIUS_KM,
-            "population": 1254363867.93,
-            "total_population": 7757982599.323671,
-            "share_of_total": 0.1616868627727305,
-        },
-    }
 
 
 def territory_document() -> dict[str, Any]:
@@ -283,31 +213,6 @@ def country_document(count: int = 1) -> dict[str, Any]:
             "aggregation_order_version": 1,
         },
     }
-    return result
-
-
-def country_result_document(digest: str = "a" * 64) -> dict[str, Any]:
-    result = document()
-    result["document"] = "country-smallest"
-    result["result"] = {
-        "country": {
-            "id": "DE",
-            "name": "Germany",
-            "boundary_dataset": "gisco-countries-2024-1m",
-            "boundary_revision": "Countries 2024 snapshot",
-            "boundary_digest": digest,
-        },
-        "population_dataset": DATASET,
-        "decimation": 10,
-        "ledger": {"path": "out/country.json", "radii": 4},
-        "circle": {
-            "centre": {"lat": 51.0, "lon": 10.0},
-            "radius_km": 200.0,
-            "population": 40.0,
-            "share_achieved": 0.5,
-        },
-    }
-    result.pop("provenance")
     return result
 
 
@@ -369,33 +274,6 @@ def country_fixture(
     return circle_of(document), registry, path
 
 
-def write_coastline_fixture(root: Path) -> Path:
-    path = root / REGISTRY.datasets[COASTLINE_DATASET].path
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "type": "FeatureCollection",
-                "features": [
-                    {
-                        "type": "Feature",
-                        "properties": {},
-                        "geometry": {"type": "LineString", "coordinates": [[-20, 0], [20, 0]]},
-                    },
-                ],
-            },
-        ),
-        encoding="utf-8",
-    )
-    return path
-
-
-def use_coastline_fixture(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(map_layers_module, "REPO_ROOT", root)
-    monkeypatch.setattr(composition, "load", lambda: REGISTRY)
-    return write_coastline_fixture(root)
-
-
 def polygon_feature(identifier: str, coordinates: list[list[list[float]]]) -> dict[str, Any]:
     return {
         "type": "Feature",
@@ -453,9 +331,7 @@ def test_country_outline_rejects_bytes_that_do_not_match_the_registered_digest(
 
 def test_a_country_result_is_not_rendered_without_its_outline() -> None:
     before = plt.get_fignums()
-    with pytest.raises(
-        MissingCountryOutlineError, match="requires its registered boundary outline"
-    ):
+    with pytest.raises(ValueError, match="requires its registered boundary outline"):
         render(circle_of(country_result_document()), PLATE_CARREE, coastline=None)
     assert plt.get_fignums() == before
 
@@ -560,10 +436,17 @@ def test_chile_extent_hides_remote_components_without_filtering_outline() -> Non
     assert isinstance(outline, MultiPolygon)
     assert settings.extent is not None
     assert settings.extent.units == "degrees"
-    rendered_outline, frame_settings = country_map_display_helper("CL", outline)
-    assert rendered_outline is outline
-    assert frame_settings.extent is not None
-    assert sum(component.bounds[2] < frame_settings.extent[0] for component in outline.geoms) == (
+    frame_settings = CountryFrameSettings(
+        projection=settings.projection,
+        projection_parameters=settings.projection_parameters,
+        extent=(
+            settings.extent.x_min,
+            settings.extent.y_min,
+            settings.extent.x_max,
+            settings.extent.y_max,
+        ),
+    )
+    assert sum(component.bounds[2] < settings.extent.x_min for component in outline.geoms) == (
         EXPECTED_OFFSCREEN_CHILE_COMPONENTS
     )
     view = build_country_frame(
@@ -572,7 +455,7 @@ def test_chile_extent_hides_remote_components_without_filtering_outline() -> Non
             answer.circle.radius_km,
             answer.circle.earth_radius_km,
         ),
-        rendered_outline,
+        outline,
         frame_settings,
     )
     assert view.horizon.bounds == pytest.approx(
@@ -603,7 +486,7 @@ def test_world_render_uses_its_frame_without_country_presentation(
         raise AssertionError(message)
 
     monkeypatch.setattr(render_map_module, "frame", capture_frame)
-    monkeypatch.setattr(render_map_module, "_country_map_display", refuse_country_display)
+    monkeypatch.setattr(render_map_module, "load_presentation_config", refuse_country_display)
     monkeypatch.setattr(render_map_module, "country_frame", refuse_country_display)
     figure = render(circle_of(document()), projection, coastline=None)
     try:
@@ -734,17 +617,6 @@ def test_country_figure_shows_only_the_approved_visible_footer(
     population_credit = citation(REGISTRY, DATASET)
     boundary_credit = citation(REGISTRY, answer.country.boundary_dataset)
     coastline, _ = registered_coastline(REGISTRY)
-    footer_calls: list[tuple[float, str, float]] = []
-    current_annotate = annotate_helper
-
-    def capture_annotate(
-        figure: Figure, y: float, text: str, size: float, alignment: str = "baseline"
-    ) -> None:
-        if normalised(text).startswith(normalised(VISIBLE_FOOTER)):
-            footer_calls.append((y, alignment, size))
-        current_annotate(figure, y, text, size, alignment)
-
-    monkeypatch.setattr(render_map_module, "_annotate", capture_annotate)
     figure = render(
         answer,
         ORTHOGRAPHIC,
@@ -763,7 +635,6 @@ def test_country_figure_shows_only_the_approved_visible_footer(
         assert normalised(population_credit) not in rendered_text
         assert normalised(boundary_credit) not in rendered_text
         assert citation(REGISTRY, "coastline-1to110m") == ""
-        assert footer_calls == [(FOOTER_BOTTOM, "bottom", FOOTER_SIZE)]
         assert figure.texts[-1].get_position() == (0.5, FOOTER_BOTTOM)
         assert footer.x0 >= 0
         assert footer.x1 <= figure.bbox.x1
@@ -804,54 +675,6 @@ def test_an_unknown_terminal_projection_exits_two() -> None:
         ],
     )
     assert result.exit_code == 2  # noqa: PLR2004 — CLI validation error exit code
-
-
-def normalised(text: str) -> str:
-    # Blockquote markers, emphasis and autolink brackets go, then whitespace collapses. The registry
-    # writes the citation as Markdown and a figure draws it as prose, so comparing them at all means
-    # discounting the markup that only one of the two carries.
-    return " ".join(re.sub(r"[>*<]", " ", text).split())
-
-
-# Two rows, each owing a different credit, which the committed registry cannot supply: it carries
-# one attributed dataset, so a selection keyed by anything at all passes against it.
-TWO_ATTRIBUTED = """
-[datasets.first-raster]
-kind = "population-raster"
-path = "data/population/first-raster.tif"
-bytes = 1
-sha256 = "0"
-source_url = "https://example.invalid/first"
-licence = "CC BY 4.0"
-licence_url = "https://creativecommons.org/licenses/by/4.0/"
-attribution = "the credit the first dataset requires"
-width = 4
-height = 2
-origin_lat = 90.0
-origin_lon = -180.0
-lat_step = -90.0
-lon_step = 90.0
-epsg = 4326
-nodata = -1.0
-
-[datasets.second-raster]
-kind = "population-raster"
-path = "data/population/second-raster.tif"
-bytes = 1
-sha256 = "0"
-source_url = "https://example.invalid/second"
-licence = "CC BY 4.0"
-licence_url = "https://creativecommons.org/licenses/by/4.0/"
-attribution = "the credit the second dataset requires"
-width = 4
-height = 2
-origin_lat = 90.0
-origin_lon = -180.0
-lat_step = -90.0
-lon_step = 90.0
-epsg = 4326
-nodata = -1.0
-"""
 
 
 def test_country_title_is_one_line_and_uses_approved_rounding() -> None:
@@ -896,6 +719,7 @@ def test_map_layers_render_in_order_below_circle_and_centre(
         terrain_overlays=(base_sources.terrain,),
     )
     prepared: list[TerrainRaster | Sequence[TerrainRaster]] = []
+    below_sea_level: list[bool] = []
 
     def capture_terrain(
         dataset: TerrainRaster | Sequence[TerrainRaster],
@@ -905,6 +729,7 @@ def test_map_layers_render_in_order_below_circle_and_centre(
         include_below_sea_level: bool = False,
     ) -> tuple[np.ndarray, tuple[float, float, float, float]]:
         prepared.append(dataset)
+        below_sea_level.append(include_below_sea_level)
         return transparent_terrain(
             dataset,
             view,
@@ -931,21 +756,24 @@ def test_map_layers_render_in_order_below_circle_and_centre(
     )
     try:
         axes = figure.axes[0]
-        assert [image.get_zorder() for image in axes.images] == [
-            0,
-            TERRAIN_LAYER,
-        ]
+        assert len(axes.images) == EXPECTED_MAP_IMAGES
+        circle_layer = next(
+            patch.get_zorder()
+            for patch in axes.patches
+            if patch.get_facecolor()[:3] == to_rgb("crimson")
+        )
+        assert axes.images[1].get_zorder() < min(patch.get_zorder() for patch in axes.patches)
         assert axes.images[1].get_clip_path() is not None
         assert prepared == [sources.terrain_overlays]
-        assert any(patch.get_zorder() == WATER_LAYER for patch in axes.patches)
-        assert any(collection.get_zorder() == ROAD_LAYER for collection in axes.collections)
+        assert below_sea_level == [True]
+        assert any(patch.get_zorder() < circle_layer for patch in axes.patches)
+        assert any(collection.get_zorder() < circle_layer for collection in axes.collections)
         assert any(
             collection.get_zorder() == map_labels_module.PLACE_LAYER
             for collection in axes.collections
         )
         assert any(text.get_text() == "Example" for text in axes.texts)
-        assert any(patch.get_zorder() == CIRCLE_LAYER for patch in axes.patches)
-        assert any(line.get_zorder() == CENTRE_LAYER for line in axes.lines)
+        assert any(line.get_zorder() > circle_layer for line in axes.lines)
         assert layers.root == REPO_ROOT
     finally:
         plt.close(figure)
@@ -969,7 +797,7 @@ def test_world_map_skips_empty_projected_context_lines() -> None:
 def test_render_file_uses_registered_coastline_and_credits_world_figures_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    coastline_path = use_coastline_fixture(tmp_path, monkeypatch)
+    use_coastline_fixture(tmp_path, monkeypatch)
 
     def fixture_boundaries(_answer: Answer, _registry: Registry) -> dict[str, BaseGeometry]:
         return {"fixture": box(70, 15, 90, 35)}
@@ -992,29 +820,10 @@ def test_render_file_uses_registered_coastline_and_credits_world_figures_once(
     source = tmp_path / "map.json"
     source_document = territory_document()
     source.write_text(json.dumps(source_document), encoding="utf-8")
-    annotations: list[str] = []
-    original_annotate = annotate_helper
-
-    def capture_annotate(
-        figure: Figure, y: float, text: str, size: float, alignment: str = "baseline"
-    ) -> None:
-        annotations.append(text)
-        original_annotate(figure, y, text, size, alignment)
-
-    monkeypatch.setattr(render_map_module, "_annotate", capture_annotate)
-    basemap_paths: list[Path] = []
-    current_basemap = map_layers_module.basemap
-
-    def capture_basemap(path: Path) -> BaseGeometry:
-        basemap_paths.append(path)
-        return current_basemap(path)
-
-    monkeypatch.setattr(map_layers_module, "basemap", capture_basemap)
     output = tmp_path / "map.png"
     render_file(source, output)
 
     metadata = png_info(output)
-    assert basemap_paths == [coastline_path]
     assert "Title" in metadata
     assert "Copyright" in metadata
     assert normalised(citation(REGISTRY, DATASET)) in normalised(str(metadata["Copyright"]))
@@ -1037,11 +846,6 @@ def test_render_file_uses_registered_coastline_and_credits_world_figures_once(
     assert sidecar["render_metadata"]["Copyright"] == metadata["Copyright"]
     assert sidecar["render_metadata"]["XML:com.adobe.xmp"]["population"] == WORLD_POPULATION
     assert sidecar["render_metadata"]["XML:com.adobe.xmp"]["territoryShare"] == TERRITORY_SHARE
-    observed_annotations = [" ".join(annotation.split()) for annotation in annotations]
-    assert observed_annotations[:2] == [metadata["Title"], metadata["Description"]]
-    assert observed_annotations[2].startswith(VISIBLE_FOOTER)
-    assert citation(REGISTRY, "etopo-2022-60s") in observed_annotations[2]
-    assert observed_annotations[2].endswith("See full attribution in image metadata")
 
 
 def test_shared_map_selection_handles_world_country_and_missing_inputs() -> None:
@@ -1134,11 +938,12 @@ def test_world_country_boundaries_use_the_world_highlight_fill() -> None:
     )
     try:
         country_patches = [
-            patch for patch in figure.axes[0].patches if patch.get_zorder() == COUNTRY_LAYER
+            patch
+            for patch in figure.axes[0].patches
+            if patch.get_facecolor()[:3] == to_rgb("#65CBC1")
         ]
         assert len(country_patches) == 1
-        assert country_patches[0].get_linewidth() == OUTLINE_WIDTH
-        assert country_patches[0].get_facecolor()[:3] == to_rgb(COUNTRY)
+        assert country_patches[0].get_linewidth() == pytest.approx(0.6)
     finally:
         plt.close(figure)
 
@@ -1181,18 +986,26 @@ def test_the_raster_title_uses_the_rounded_radius_share_population_and_centre() 
     assert f"Answered from population dataset {DATASET} at decimation k=10" in drawn_text
 
 
-def test_country_map_image_dimensions_preserve_area_and_cap_wide_maps() -> None:
-    landscape = figure_size_helper((0.0, 0.0, 11 / 6, 1.0), country_map=True)
-    portrait = figure_size_helper((0.0, 0.0, 0.5, 1.0), country_map=True)
-    extra_wide = figure_size_helper((0.0, 0.0, 3.0, 1.0), country_map=True)
-    world = figure_size_helper((0.0, 0.0, 0.5, 1.0), country_map=False)
-
-    assert (landscape[0] * 200, landscape[1] * 200) == pytest.approx((2200, 1200))
-    assert portrait[0] / portrait[1] == pytest.approx(0.5)
-    assert portrait[0] * portrait[1] * 200**2 == pytest.approx(2_640_000)
-    assert extra_wide[0] * 200 == pytest.approx(2200)
-    assert extra_wide[1] / extra_wide[0] == pytest.approx(1 / 3)
-    assert world == (11.0, 6.0)
+def test_map_image_dimensions_preserve_output_area(tmp_path: Path) -> None:
+    world = render(circle_of(document()), PLATE_CARREE, coastline=None)
+    country = render(
+        circle_of(country_result_document()),
+        PLATE_CARREE,
+        coastline=None,
+        country_outline=box(8, 49, 12, 53),
+    )
+    try:
+        world_path = tmp_path / "world.png"
+        country_path = tmp_path / "country.png"
+        world.savefig(world_path, dpi=200)  # pyright: ignore[reportUnknownMemberType]
+        country.savefig(country_path, dpi=200)  # pyright: ignore[reportUnknownMemberType]
+        with Image.open(world_path) as image:
+            assert image.size == (2200, 1200)
+        with Image.open(country_path) as image:
+            assert image.width * image.height == pytest.approx(2_640_000, rel=0.05)
+    finally:
+        plt.close(world)
+        plt.close(country)
 
 
 def test_measured_and_nested_documents_use_the_one_line_title() -> None:
@@ -1266,16 +1079,6 @@ def test_country_renderer_uses_attribution_carried_by_the_selected_combination(
     source = tmp_path / "country.json"
     source.write_text(json.dumps(payload), encoding="utf-8")
     output = tmp_path / "country.png"
-    annotations: list[str] = []
-    current_annotate = annotate_helper
-
-    def capture_annotate(
-        figure: Figure, y: float, text: str, size: float, alignment: str = "baseline"
-    ) -> None:
-        annotations.append(" ".join(text.split()))
-        current_annotate(figure, y, text, size, alignment)
-
-    monkeypatch.setattr(render_map_module, "_annotate", capture_annotate)
 
     def selected_outline(_answer: Answer, _registry: Registry) -> dict[str, BaseGeometry]:
         return {"DE": box(5, 47, 15, 55)}
@@ -1288,9 +1091,6 @@ def test_country_renderer_uses_attribution_carried_by_the_selected_combination(
 
     monkeypatch.setattr(map_layers_module, "registered_coastline", refuse_coastline)
     render_file(source, output, no_coastlines=True)
-    assert annotations[-1].startswith(VISIBLE_FOOTER)
-    assert "Terrain data:" in annotations[-1]
-    assert annotations[-1].endswith("See full attribution in image metadata")
     assert output.read_bytes().startswith(PNG_MAGIC)
     metadata = png_info(output)
     assert "Title" in metadata

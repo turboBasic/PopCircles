@@ -16,7 +16,7 @@ from population_circles.application.use_cases.circle_result import (
     CircleResultRequest,
     search_and_publish_circle_result,
 )
-from population_circles.documents.result_document import _SweepRecords as SweepRecords, circle_of
+from population_circles.documents.result_document import circle_of
 from population_circles.infrastructure.file_publishing import write_bytes_atomically
 from population_circles.infrastructure.popcircles_cli import REPO_ROOT
 
@@ -232,9 +232,9 @@ def test_rust_result_documents_cross_the_python_boundary_with_optional_settlemen
             tmp_path,
         ).stdout
     )
-    sweep_records = SweepRecords.model_validate(sweep["result"]).records
+    sweep_records = sweep["result"]["records"]
     assert len(sweep_records) == 2  # noqa: PLR2004 — 25% and 50% fixture sweep
-    assert all(record.country_breakdown is not None for record in sweep_records)
+    assert all("country_breakdown" in record for record in sweep_records)
     assert all(
         record["nearest_settlement"]["distance_km"] == 0 for record in sweep["result"]["records"]
     )

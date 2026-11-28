@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
 from _pytest.monkeypatch import MonkeyPatch
 from typer.testing import CliRunner
 
@@ -16,6 +17,7 @@ from population_circles.presentation.maps import animated_globe
 
 runner = CliRunner()
 INVALID_ARGUMENT_EXIT = 2
+LATITUDE_STEPS = 12
 
 
 def test_help_lists_commands() -> None:
@@ -98,7 +100,7 @@ def test_circle_rejects_render_options() -> None:
     assert result.exit_code == INVALID_ARGUMENT_EXIT
 
 
-def test_circle_uses_output_as_result_and_defaults_ledger(monkeypatch: MonkeyPatch) -> None:
+def test_circle_maps_all_request_options_and_defaults_ledger(monkeypatch: MonkeyPatch) -> None:
     workflow = Mock()
     collaborators = Mock()
     monkeypatch.setattr(circle_result, "search_and_publish_circle_result", workflow)
@@ -124,65 +126,201 @@ def test_circle_uses_output_as_result_and_defaults_ledger(monkeypatch: MonkeyPat
 
     assert result.exit_code == 0
     options = workflow.call_args.args[0]
-    assert options.document == document
-    assert options.ledger == document.with_suffix(".radii.json")
+    assert options == CircleResultRequest(
+        "world",
+        "50",
+        Path("cache"),
+        document,
+        document.with_suffix(".radii.json"),
+    )
     assert workflow.call_args.args[1] is collaborators
     assert "result: result.json" in result.output
 
 
-def test_handlers_dispatch_to_existing_entrypoints(monkeypatch: MonkeyPatch) -> None:
+def test_circle_maps_nondefault_search_options(monkeypatch: MonkeyPatch) -> None:
     workflow = Mock()
-    render_file = Mock()
-    circle_collaborators = Mock()
-    map_collaborators = Mock()
-    render_command = Mock(return_value=Path("globe.svg"))
-    gallery = Mock(return_value=([], []))
     monkeypatch.setattr(circle_result, "search_and_publish_circle_result", workflow)
-    monkeypatch.setattr(
-        composition, "circle_result_collaborators", Mock(return_value=circle_collaborators)
+    monkeypatch.setattr(composition, "circle_result_collaborators", Mock())
+
+    result = runner.invoke(
+        cli.app,
+        [
+            "circle",
+            "--dataset",
+            "fixture",
+            "--share",
+            "75",
+            "--cache",
+            "table",
+            "--output",
+            "answer.json",
+            "--ledger",
+            "search.json",
+            "--decimate",
+            "10",
+            "--spacing",
+            "4",
+        ],
     )
+
+    assert result.exit_code == 0
+    assert workflow.call_args.args[0] == CircleResultRequest(
+        "fixture",
+        "75",
+        Path("table"),
+        Path("answer.json"),
+        Path("search.json"),
+        "10",
+        "4",
+    )
+
+
+def test_map_maps_projection_and_coastline_request(monkeypatch: MonkeyPatch) -> None:
+    workflow = Mock()
+    map_collaborators = Mock()
     monkeypatch.setattr(
         composition, "render_map_collaborators", Mock(return_value=map_collaborators)
     )
-    monkeypatch.setattr(render_map, "render_file", render_file)
-    monkeypatch.setattr(animated_globe, "render_command", render_command)
-    monkeypatch.setattr(build_gallery, "build", gallery)
+    monkeypatch.setattr(render_map, "render_file", workflow)
 
-    results = [
-        runner.invoke(
-            cli.app,
-            [
-                "circle",
-                "--dataset",
-                "world",
-                "--share",
-                "50",
-                "--cache",
-                "cache",
-                "--output",
-                "result.json",
-            ],
-        ),
-        runner.invoke(cli.app, ["map", "--input", "answer.json", "--output", "map.png"]),
-        runner.invoke(cli.app, ["globe-animation", "--center", "0,0", "--output", "globe.svg"]),
-        runner.invoke(cli.app, ["gallery", "--input", "corpus", "--output", "gallery"]),
-    ]
-
-    assert [result.exit_code for result in results] == [0, 0, 0, 0]
-    options = workflow.call_args.args[0]
-    assert options.dataset == "world"
-    assert options.share == "50"
-    assert options == CircleResultRequest(
-        "world", "50", Path("cache"), Path("result.json"), Path("result.radii.json")
+    result = runner.invoke(
+        cli.app,
+        [
+            "map",
+            "--input",
+            "answer.json",
+            "--output",
+            "map.png",
+            "--projection",
+            "orthographic",
+            "--no-coastlines",
+        ],
     )
-    assert workflow.call_args.args[1] is circle_collaborators
-    render_file.assert_called_once_with(
-        RenderMapFileRequest(Path("answer.json"), Path("map.png"), "plate-carree"),
+
+    assert result.exit_code == 0
+    workflow.assert_called_once_with(
+        RenderMapFileRequest(
+            Path("answer.json"),
+            Path("map.png"),
+            "orthographic",
+            no_coastlines=True,
+        ),
         map_collaborators,
     )
-    render_command.assert_called_once()
+
+
+def test_map_request_defaults_to_plate_carree_with_coastlines(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    workflow = Mock()
+    monkeypatch.setattr(composition, "render_map_collaborators", Mock())
+    monkeypatch.setattr(render_map, "render_file", workflow)
+
+    result = runner.invoke(
+        cli.app,
+        ["map", "--input", "answer.json", "--output", "map.png"],
+    )
+
+    assert result.exit_code == 0
+    request = workflow.call_args.args[0]
+    assert request == RenderMapFileRequest(
+        Path("answer.json"),
+        Path("map.png"),
+        "plate-carree",
+        no_coastlines=False,
+    )
+
+
+def test_globe_animation_accepts_center_and_reports_output(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    workflow = Mock(return_value=Path("globe.svg"))
+    monkeypatch.setattr(animated_globe, "render_command", workflow)
+
+    result = runner.invoke(
+        cli.app,
+        [
+            "globe-animation",
+            "--centre",
+            "20,-10",
+            "--output",
+            "globe.svg",
+            "--output-gif",
+            "globe.gif",
+            "--svg-sprite",
+            "--latitude-steps",
+            str(LATITUDE_STEPS),
+            "--detalization",
+            "2.5",
+        ],
+    )
+
+    assert result.exit_code == 0
+    options = workflow.call_args.args[0]
+    assert (options.centre.lat, options.centre.lon) == (20, -10)
+    assert options.output == Path("globe.svg")
+    assert options.output_gif == Path("globe.gif")
+    assert options.svg_sprite is True
+    assert options.latitude_steps == LATITUDE_STEPS
+    assert options.detalization == pytest.approx(2.5)
+    assert "globe.svg" in result.output
+
+
+def test_globe_animation_maps_default_output_options(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    workflow = Mock(return_value=Path("globe.svg"))
+    monkeypatch.setattr(animated_globe, "render_command", workflow)
+
+    result = runner.invoke(
+        cli.app,
+        ["globe-animation", "--center", "20,-10", "--output", "globe.svg"],
+    )
+
+    assert result.exit_code == 0
+    options = workflow.call_args.args[0]
+    assert options == animated_globe.RenderOptions(
+        animated_globe.parse_center("20,-10"),
+        Path("globe.svg"),
+        output_gif=None,
+        svg_sprite=False,
+        latitude_steps=None,
+        detalization=1,
+    )
+
+
+def test_gallery_maps_paths_into_the_build_request(monkeypatch: MonkeyPatch) -> None:
+    gallery = Mock(return_value=([], []))
+    monkeypatch.setattr(build_gallery, "build", gallery)
+
+    result = runner.invoke(cli.app, ["gallery", "--input", "corpus", "--output", "gallery"])
+
+    assert result.exit_code == 0
     assert gallery.call_args.args[0].corpus == Path("corpus")
     assert gallery.call_args.args[0].output == Path("gallery")
+    assert gallery.call_args.args[0].country_refresh is None
+
+
+@pytest.mark.parametrize(
+    ("option", "expected"),
+    [
+        ("--refresh-country-sweep", "sweep"),
+        ("--refresh-country-coverage", "coverage"),
+    ],
+)
+def test_gallery_maps_country_refresh_modes(
+    monkeypatch: MonkeyPatch, option: str, expected: str
+) -> None:
+    gallery = Mock(return_value=([], []))
+    monkeypatch.setattr(build_gallery, "build", gallery)
+
+    result = runner.invoke(
+        cli.app,
+        ["gallery", "--input", "corpus", "--output", "gallery", option],
+    )
+
+    assert result.exit_code == 0
+    assert gallery.call_args.args[0].country_refresh == expected
 
 
 def test_circle_reports_child_diagnostics_without_rendering(monkeypatch: MonkeyPatch) -> None:

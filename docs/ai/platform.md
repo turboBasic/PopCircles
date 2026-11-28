@@ -121,6 +121,14 @@ library boundary, and state the reason. Pyright checks Python in strict mode.
 - Python: pytest. Never `unittest.TestCase` classes.
 - Numeric tests must assert the invariants in [`application.md`](application.md) "Correctness
   invariants"; merely exercising the code is not enough.
+- Test observable behavior first: results, state changes, side effects, failures, and domain
+  invariants. Directly test a non-public function only when it provides materially better edge-case
+  coverage or diagnostics for independently meaningful logic.
+- Assert internal interactions only when the interaction is contractual, such as atomicity, retry
+  policy, cleanup, or prevention of duplicate external operations.
+- Share fixtures through test-support modules, not imports from other test modules. Before removing
+  an implementation-coupled test, establish equivalent regression protection at a behavioral
+  boundary.
 - **Do not make tests depend on fetched rasters.** The test suite runs on clones without raster files,
   so CI cannot run tests that need them. Build fixtures in code or commit a small, reduced raster.
 - Mark tests that need network access, real credentials, or fetched rasters. Deselect them by default

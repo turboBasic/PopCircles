@@ -3,6 +3,7 @@
 
 import math
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import replace
 from typing import cast
 
@@ -16,6 +17,12 @@ from population_circles.domain.geography import GeographicCoordinate, SphericalC
 from population_circles.domain.territory_coverage import (
     _equal_area_crs as equal_area_crs,
     territory_share,
+)
+from population_circles_test_support import (
+    country_result_document,
+    country_sweep,
+    document,
+    swept_country,
 )
 
 EARTH_RADIUS_KM = 6371.0088
@@ -164,6 +171,73 @@ def test_a_result_with_no_polygonal_source_area_keeps_coverage_absent() -> None:
     result = document["result"]
     assert isinstance(result, dict)
     assert "territory_share" not in result
+
+
+@pytest.mark.parametrize("kind", ["most-populous", "smallest"])
+def test_enrich_document_updates_each_world_circle_shape(kind: str) -> None:
+    payload = document()
+    if kind == "smallest":
+        payload["document"] = "smallest"
+        payload["result"] = {
+            "ledger": {"path": "out/radii.json", "radii": 1},
+            "circle": {
+                "centre": {"lat": 0.0, "lon": 0.0},
+                "radius_km": 100.0,
+                "population": 50.0,
+                "share_achieved": 0.5,
+                "covers_whole_grid": False,
+            },
+        }
+    else:
+        payload["result"]["centre"] = {"lat": 0.0, "lon": 0.0}
+        payload["result"]["radius_km"] = 100.0
+    circle = payload["result"]["circle"] if kind == "smallest" else payload["result"]
+
+    returned = enrich_document(payload, {"territory": box(-0.1, -0.1, 0.1, 0.1)})
+
+    assert returned is payload
+    assert circle["territory_share"] == pytest.approx(1.0)
+
+
+def test_enrich_document_uses_only_a_country_result_boundary() -> None:
+    payload = country_result_document()
+
+    enrich_document(
+        payload,
+        {
+            "DE": box(-0.1, -0.1, 0.1, 0.1),
+            "OTHER": box(9, 50, 11, 52),
+        },
+    )
+
+    assert payload["result"]["circle"]["territory_share"] == 0.0
+
+
+def test_enrich_document_updates_every_country_sweep_record() -> None:
+    sweep = country_sweep([swept_country("AA", "Alpha"), swept_country("BB", "Beta")])
+
+    enrich_document(sweep, {"AA": box(20, 70, 30, 80), "BB": box(70, 20, 80, 30)})
+
+    shares = [
+        record["circle"]["territory_share"]
+        for country in sweep["result"]["countries"]
+        for record in country["records"]
+    ]
+    assert len(shares) == sum(len(country["records"]) for country in sweep["result"]["countries"])
+    assert all(0.0 <= share <= 1.0 for share in shares)
+
+
+def test_zero_radius_removes_stale_coverage_without_loading_boundaries() -> None:
+    payload = document()
+    payload["result"]["radius_km"] = 0.0
+    payload["result"]["territory_share"] = 0.5
+    before = deepcopy(payload)
+
+    returned = enrich_document(payload)
+
+    assert returned is payload
+    assert payload != before
+    assert "territory_share" not in payload["result"]
 
 
 def test_holes_and_antimeridian_features_keep_their_land_area() -> None:

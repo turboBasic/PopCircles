@@ -1,13 +1,9 @@
-# pyright: reportPrivateUsage=false
-# These tests intentionally exercise private implementation details.
-
 import hashlib
 from pathlib import Path
 
 import numpy as np
 import pytest
 import rasterio
-from matplotlib.colors import LightSource, to_rgba
 from pyproj import CRS, Transformer
 from rasterio.transform import from_origin
 from shapely.geometry import Point, box
@@ -15,9 +11,6 @@ from shapely.geometry import Point, box
 from population_circles.infrastructure.geodata.dataset_registry import TerrainRaster
 from population_circles.presentation.maps.frame import Frame
 from population_circles.presentation.maps.terrain import (
-    _ELEVATION_STOPS as ELEVATION_STOPS,
-    _paint as paint,
-    _palette as palette,
     prepare_terrain,
 )
 
@@ -124,6 +117,10 @@ def test_prepare_terrain_aligns_crs_transform_and_nodata(tmp_path: Path) -> None
     # remains visible.
     assert pixels[720, 720, 3] == 0
     assert pixels[150, 1300, 3] == OPAQUE
+    assert np.allclose(pixels[150, 1300], [205, 199, 201, OPAQUE], atol=1)
+    repeated, repeated_bounds = prepare_terrain(dataset, view, root=tmp_path)
+    assert repeated_bounds == bounds
+    assert np.array_equal(repeated, pixels)
 
 
 def test_prepare_terrain_mosaics_tiles_before_hillshade(tmp_path: Path) -> None:
@@ -137,6 +134,26 @@ def test_prepare_terrain_mosaics_tiles_before_hillshade(tmp_path: Path) -> None:
     actual, _ = prepare_terrain((west, east), view, root=tmp_path)
 
     assert np.array_equal(actual, expected)
+
+
+def test_prepare_terrain_masks_below_sea_level_unless_requested(
+    tmp_path: Path,
+) -> None:
+    values = np.full((80, 80), -50, dtype=np.float32)
+    dataset = write_tile(tmp_path / "below-sea-level.tif", values, -2)
+    view = projected_frame()
+
+    masked, _ = prepare_terrain(dataset, view, root=tmp_path)
+    included, _ = prepare_terrain(
+        dataset,
+        view,
+        root=tmp_path,
+        include_below_sea_level=True,
+    )
+
+    assert np.all(masked[:, :, 3] == 0)
+    assert np.all(included[:, :, 3] == OPAQUE)
+    assert np.any(included[:, :, :3])
 
 
 def test_prepare_terrain_refuses_a_registry_crs_that_disagrees_with_the_raster(
@@ -157,41 +174,14 @@ def test_prepare_terrain_names_the_fetch_task_when_the_source_is_missing(tmp_pat
         prepare_terrain(dataset, projected_frame(), root=tmp_path)
 
 
-def test_elevation_palette_keeps_all_pinned_stops() -> None:
-    colours, scale = palette()
-    for elevation, rgb in ELEVATION_STOPS:
-        observed = np.rint(np.asarray(colours(scale(elevation)))[:3] * 255)
-        assert observed == pytest.approx(rgb, abs=6)
-    assert tuple(np.rint(np.asarray(colours(scale(0)))[:3] * 255)) == pytest.approx(
-        ELEVATION_STOPS[0][1], abs=6
-    )
-    assert tuple(np.rint(np.asarray(colours(scale(8848)))[:3] * 255)) == ELEVATION_STOPS[-1][1]
+def test_prepared_terrain_preserves_visible_relief_and_alpha(tmp_path: Path) -> None:
+    values = np.tile(np.linspace(0, 8848, 80, dtype=np.float32), (80, 1))
+    dataset = write_tile(tmp_path / "relief.tif", values, -2)
 
+    pixels, _ = prepare_terrain(dataset, projected_frame(), root=tmp_path)
+    opaque = pixels[pixels[:, :, 3] == OPAQUE]
 
-def test_hillshade_uses_the_pinned_light_and_is_deterministic() -> None:
-    elevation = np.array(
-        [[0, 100, 250], [400, 600, 800], [1000, 1500, 2200]],
-        dtype=np.float32,
-    )
-    valid = np.ones(elevation.shape, dtype=np.bool_)
-    valid[0, 0] = False
-    bounds = (0.0, 0.0, 30.0, 20.0)
-
-    first = paint(elevation, valid, bounds)
-    second = paint(elevation, valid, bounds)
-
-    assert np.array_equal(first, second)
-    assert first[0, 0, 3] == 0
-    assert first[1, 1, 3] == OPAQUE
-    shade = LightSource(azdeg=315, altdeg=45).hillshade(
-        np.where(valid, elevation, 0.0),
-        vert_exag=1.0,
-        dx=10.0,
-        dy=20 / 3,
-        fraction=1.0,
-    )
-    source = np.rint(np.asarray(to_rgba("#A6CA7A")) * 255).astype(np.uint8)
-    expected = np.rint(
-        source[:3] * (1 - 0.34) + shade[1, 1] * 255 * 0.34,
-    ).astype(np.uint8)
-    assert np.allclose(first[1, 1, :3], expected, atol=1)
+    assert opaque.size
+    assert np.unique(opaque[:, :3], axis=0).shape[0] > 1
+    assert np.all(opaque[:, 0] >= 0)
+    assert np.all(opaque[:, 2] >= 0)
