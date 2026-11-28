@@ -10,18 +10,14 @@ from pydantic import ValidationError
 
 from population_circles.infrastructure.geodata.dataset_registry import (
     _REGISTRY as REGISTRY,
-)
-from population_circles.infrastructure.geodata.dataset_registry import (
     REPO_ROOT,
     BoundaryVector,
     MapContextVector,
     PopulationRaster,
     SettlementVector,
     TerrainRaster,
-    load,
-)
-from population_circles.infrastructure.geodata.dataset_registry import (
     _parse as parse,
+    load,
 )
 
 # The bit pattern crates/popcircles/src/raster.rs asserts of its own GPW_NODATA, in a unit test that

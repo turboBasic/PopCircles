@@ -42,8 +42,6 @@ from population_circles.presentation.maps.labels import (
 )
 from population_circles.presentation.maps.presentation_config import (
     CountryMap,
-)
-from population_circles.presentation.maps.presentation_config import (
     load as load_presentation_config,
 )
 from population_circles.presentation.maps.terrain import prepare_terrain

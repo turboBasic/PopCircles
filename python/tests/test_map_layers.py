@@ -10,14 +10,10 @@ from shapely.geometry import LineString, box
 
 from population_circles.infrastructure.geodata.dataset_registry import (
     Registry,
-)
-from population_circles.infrastructure.geodata.dataset_registry import (
     _parse as parse,
 )
 from population_circles.infrastructure.geodata.map_layers import (
     _COASTLINE_DATASET as COASTLINE_DATASET,
-)
-from population_circles.infrastructure.geodata.map_layers import (
     UnregisteredDatasetError,
     citation,
     load_map_layers,

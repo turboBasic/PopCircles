@@ -35,15 +35,9 @@ from population_circles.application.ports import PopulationCommandResult, Popula
 from population_circles.application.use_cases.build_gallery import (
     GalleryBuildRequest,
     Skipped,
-    _GalleryOutputRequest,
-)
-from population_circles.application.use_cases.build_gallery import (
     _build_gallery_output as build_gallery_output_workflow,
-)
-from population_circles.application.use_cases.build_gallery import (
+    _GalleryOutputRequest,
     _render_jobs_for as render_jobs_for_workflow,
-)
-from population_circles.application.use_cases.build_gallery import (
     build as build_workflow,
 )
 from population_circles.application.use_cases.country_sweep import (
@@ -62,22 +56,14 @@ from population_circles.infrastructure.geodata.dataset_registry import (
 )
 from population_circles.infrastructure.geodata.map_layers import (
     _COASTLINE_DATASET as COASTLINE_DATASET,
-)
-from population_circles.infrastructure.geodata.map_layers import (
     UnregisteredDatasetError,
-    registered_coastline,
-)
-from population_circles.infrastructure.geodata.map_layers import (
     load_map_layers as real_load_map_layers,
+    registered_coastline,
 )
 from population_circles.presentation import cli
 from population_circles.presentation.gallery.output import (
     _HEADER_CROP_ASPECT_RATIO as HEADER_CROP_ASPECT_RATIO,
-)
-from population_circles.presentation.gallery.output import (
     _HEADER_CROP_ASPECT_TOLERANCE as HEADER_CROP_ASPECT_TOLERANCE,
-)
-from population_circles.presentation.gallery.output import (
     _crop_header_background as crop_header_background,
 )
 from population_circles.presentation.gallery.page_data import Drawn

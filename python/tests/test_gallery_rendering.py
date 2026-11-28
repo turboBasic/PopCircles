@@ -18,20 +18,10 @@ from population_circles.documents.result_document import circle_of
 from population_circles.infrastructure.geodata.dataset_registry import load as load_registry
 from population_circles.presentation.gallery.rendering import (
     _RENDER_INPUTS as RENDER_INPUTS,
-)
-from population_circles.presentation.gallery.rendering import (
     _figure_caption as figure_caption,
-)
-from population_circles.presentation.gallery.rendering import (
     _map_cache_key as map_cache_key,
-)
-from population_circles.presentation.gallery.rendering import (
     _render_document as render_document,
-)
-from population_circles.presentation.gallery.rendering import (
     _render_worker_count as render_worker_count,
-)
-from population_circles.presentation.gallery.rendering import (
     _source_identity as source_identity_for_cache,
 )
 from population_circles.presentation.maps.frame import ORTHOGRAPHIC

@@ -14,14 +14,8 @@ from population_circles.presentation import cli
 from population_circles.presentation.maps import animated_globe
 from population_circles.presentation.maps.animated_globe import (
     _parse_svg as parse_svg,
-)
-from population_circles.presentation.maps.animated_globe import (
     _render_gif as render_gif,
-)
-from population_circles.presentation.maps.animated_globe import (
     _render_latitude_sequence as render_latitude_sequence,
-)
-from population_circles.presentation.maps.animated_globe import (
     _render_svg_sprite as render_svg_sprite,
 )
 

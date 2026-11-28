@@ -42,8 +42,6 @@ from population_circles.domain.geography import GeographicCoordinate, SphericalC
 from population_circles.infrastructure.geodata.country_boundaries import (
     BoundaryIdentityError,
     CountryBoundaries,
-)
-from population_circles.infrastructure.geodata.country_boundaries import (
     _load_outline as load_outline,
 )
 from population_circles.infrastructure.geodata.dataset_registry import (
@@ -52,15 +50,11 @@ from population_circles.infrastructure.geodata.dataset_registry import (
     Registry,
     SettlementVector,
     TerrainRaster,
-    load,
-)
-from population_circles.infrastructure.geodata.dataset_registry import (
     _parse as parse,
+    load,
 )
 from population_circles.infrastructure.geodata.map_layers import (
     _COASTLINE_DATASET as COASTLINE_DATASET,
-)
-from population_circles.infrastructure.geodata.map_layers import (
     MapLayers,
     MapSources,
     citation,
@@ -72,57 +66,27 @@ from population_circles.presentation.maps.frame import (
     PLATE_CARREE,
     CountryFrameSettings,
     Frame,
-)
-from population_circles.presentation.maps.frame import (
     country_frame as build_country_frame,
-)
-from population_circles.presentation.maps.frame import (
     frame as world_frame,
 )
 from population_circles.presentation.maps.presentation_config import (
     _PRESENTATION_CONFIG as PRESENTATION_CONFIG,
-)
-from population_circles.presentation.maps.presentation_config import CountryMap
-from population_circles.presentation.maps.presentation_config import (
+    CountryMap,
     load as load_presentation_config,
 )
 from population_circles.presentation.maps.render_map import (
     _CENTRE_LAYER as CENTRE_LAYER,
-)
-from population_circles.presentation.maps.render_map import (
     _CIRCLE_LAYER as CIRCLE_LAYER,
-)
-from population_circles.presentation.maps.render_map import (
     _COUNTRY as COUNTRY,
-)
-from population_circles.presentation.maps.render_map import (
     _COUNTRY_LAYER as COUNTRY_LAYER,
-)
-from population_circles.presentation.maps.render_map import (
     _OUTLINE_WIDTH as OUTLINE_WIDTH,
-)
-from population_circles.presentation.maps.render_map import (
     _ROAD_LAYER as ROAD_LAYER,
-)
-from population_circles.presentation.maps.render_map import (
     _TERRAIN_LAYER as TERRAIN_LAYER,
-)
-from population_circles.presentation.maps.render_map import (
     _WATER_LAYER as WATER_LAYER,
-)
-from population_circles.presentation.maps.render_map import (
     _annotate as annotate_helper,
-)
-from population_circles.presentation.maps.render_map import (
     _country_map_display as country_map_display_helper,
-)
-from population_circles.presentation.maps.render_map import (
     _figure_size as figure_size_helper,
-)
-from population_circles.presentation.maps.render_map import (
     _MissingCountryOutlineError as MissingCountryOutlineError,
-)
-from population_circles.presentation.maps.render_map import (
     render,
     title_of,
 )

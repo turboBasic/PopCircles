@@ -3,8 +3,11 @@
 
 import pytest
 
-from population_circles.documents.result_document import Answer, circle_of
-from population_circles.documents.result_document import _Settlement as Settlement
+from population_circles.documents.result_document import (
+    Answer,
+    _Settlement as Settlement,
+    circle_of,
+)
 from population_circles.presentation.maps.render_map import title_of
 from test_render_map import CENTRE_LAT, CENTRE_LON, country_result_document, document
 

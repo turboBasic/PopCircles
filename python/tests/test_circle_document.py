@@ -13,10 +13,8 @@ from population_circles.documents.result_document import (
     MissingDatasetError,
     MissingTableError,
     UnsupportedDocumentError,
-    circle_of,
-)
-from population_circles.documents.result_document import (
     _SweepRecords as SweepRecords,
+    circle_of,
 )
 
 # Every fixture below is a dictionary, never a file: the renderer's input is one JSON path and its

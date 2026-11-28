@@ -15,8 +15,6 @@ from population_circles.domain import territory_coverage
 from population_circles.domain.geography import GeographicCoordinate, SphericalCircle
 from population_circles.domain.territory_coverage import (
     _equal_area_crs as equal_area_crs,
-)
-from population_circles.domain.territory_coverage import (
     territory_share,
 )
 
