@@ -3553,10 +3553,6 @@ def refuse_network(*_args, **_kwargs):
 socket.socket.connect = refuse_network
 socket.create_connection = refuse_network
 
-collaborators = render_map_collaborators(support_root, data_root)
-layers = collaborators.load_layers(answer, None)
-assert layers.drawing.root == data_root
-
 def refuse_checkout_data(event, arguments):
     if event == "open" and arguments:
         path = arguments[0]
@@ -3566,6 +3562,9 @@ def refuse_checkout_data(event, arguments):
                 raise AssertionError(f"read checkout data: {candidate}")
 
 sys.addaudithook(refuse_checkout_data)
+collaborators = render_map_collaborators(support_root, data_root)
+layers = collaborators.load_layers(answer, None)
+assert layers.drawing.root == data_root
 render_file(
     RenderMapFileRequest(input_path, output_path, "plate-carree"), collaborators
 )
