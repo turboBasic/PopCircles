@@ -282,7 +282,12 @@ def _stage_user_data(data_root: Path, support_root: Path, boundary_text: str) ->
                 "features": [
                     {
                         "type": "Feature",
-                        "properties": {"NAME": "Fixture Town", "ADM0NAME": "Fixture"},
+                        "properties": {
+                            "NAME": "Fixture Town",
+                            "ADM0NAME": "Fixture",
+                            "FEATURECLA": "Populated place",
+                            "POP_MAX": 100_000,
+                        },
                         "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
                     }
                 ],
