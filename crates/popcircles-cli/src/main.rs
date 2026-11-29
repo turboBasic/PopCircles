@@ -87,6 +87,21 @@ enum Command {
         #[command(subcommand)]
         command: TableCommand,
     },
+    /// Render a map from a saved circle result document.
+    Map {
+        /// Published circle result document to render.
+        #[arg(long, value_name = "PATH")]
+        input: PathBuf,
+        /// Destination PNG; defaults beside the input document.
+        #[arg(long, value_name = "PATH")]
+        output: Option<PathBuf>,
+        /// Map projection.
+        #[arg(long, default_value = "plate-carree")]
+        projection: String,
+        /// Omit coastline data from the map.
+        #[arg(long)]
+        no_coastlines: bool,
+    },
     /// The population inside a circle of a given ground radius about a coordinate.
     PopulationAt {
         #[command(flatten)]
@@ -411,6 +426,20 @@ fn dispatch(
         Command::Table {
             command: TableCommand::Query { cached, window },
         } => query_table(&cached, window.window()),
+        Command::Map {
+            input,
+            output,
+            projection,
+            no_coastlines,
+        } => commands::map::render(
+            &commands::map::MapArgs {
+                input,
+                output,
+                projection,
+                no_coastlines,
+            },
+            roots,
+        ),
         Command::PopulationAt {
             cached,
             lat,

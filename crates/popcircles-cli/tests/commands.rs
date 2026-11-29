@@ -469,6 +469,60 @@ PY
     std::fs::set_permissions(runtime, permissions).unwrap();
 }
 
+fn write_fake_map_runtime(runtime: &std::path::Path) {
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    std::fs::write(
+        runtime,
+        r#"#!/bin/sh
+set -e
+operation=$1
+shift
+printf 'operation=%s\n' "$operation" >> "$MAP_RUNTIME_LOG"
+printf '%s\n' "$@" >> "$MAP_RUNTIME_LOG"
+printf '\n' >> "$MAP_RUNTIME_LOG"
+document=
+output=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --document) document=$2; shift 2 ;;
+    --output) output=$2; shift 2 ;;
+    *) shift ;;
+  esac
+done
+if [ "$operation" = "coverage" ]; then
+  python3 - "$document" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+document = json.loads(path.read_text(encoding="utf-8"))
+if document.get("document") not in {"most-populous", "smallest-circle", "country-smallest"}:
+    print("unsupported circle result document", file=sys.stderr)
+    raise SystemExit(2)
+result = document["result"]
+circle = result.get("circle", result)
+circle["territory_share"] = 0.625
+path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+PY
+elif [ "$operation" = "render" ]; then
+  if [ "${MAP_RUNTIME_FAIL_RENDER:-0}" = "1" ]; then
+    echo "injected map rendering failure" >&2
+    exit 7
+  fi
+  printf '\211PNG\r\n\032\n' > "$output"
+else
+  echo "unexpected map runtime operation: $operation" >&2
+  exit 11
+fi
+"#,
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(runtime).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(runtime, permissions).unwrap();
+}
+
 /// What every success case asserts, and it is the whole of what running the binary adds over a unit test:
 /// stdout is exactly one JSON document, stderr is empty so stdout stays machine-readable, the exit code is
 /// zero, and `provenance.digest` names the table the fixture built.
@@ -3370,6 +3424,183 @@ impl InstalledCliFixture {
         std::fs::rename(&self.prefix, &relocated).unwrap();
         relocated.join("bin/popcircles")
     }
+}
+
+fn run_installed_map(
+    fixture: &InstalledCliFixture,
+    arguments: &[&str],
+    runtime_log: &std::path::Path,
+    fail_render: bool,
+) -> Output {
+    Command::new(&fixture.executable)
+        .current_dir(&fixture.unrelated)
+        .env("XDG_DATA_HOME", &fixture.xdg_data_home)
+        .env("MAP_RUNTIME_LOG", runtime_log)
+        .env(
+            "MAP_RUNTIME_FAIL_RENDER",
+            if fail_render { "1" } else { "0" },
+        )
+        .args(["--log-level", "error", "map"])
+        .args(arguments)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn installed_map_renders_saved_world_and_country_results_without_changing_inputs() {
+    let temporary = tempfile::tempdir().unwrap();
+    let fixture = InstalledCliFixture::new(temporary.path());
+    let runtime = fixture
+        .prefix
+        .join("libexec/popcircles-python/popcircles-python");
+    write_fake_map_runtime(&runtime);
+
+    let world_fixture = Fixture::build();
+    let world = world_fixture.run_ok("most-populous", &["--radius-km", "800"]);
+    let world_input = fixture.unrelated.join("saved world.json");
+    std::fs::write(&world_input, &world.stdout).unwrap();
+    let world_input_bytes = std::fs::read(&world_input).unwrap();
+    let world_output = world_input.with_extension("png");
+
+    let country_fixture = Fixture::build();
+    country_fixture.register_empty_country();
+    country_fixture.prepare_country_data();
+    let country = run_with(
+        country_fixture.directory.path(),
+        &["--log-level".to_owned(), "error".to_owned()],
+        "country smallest",
+        &[
+            "--country",
+            "XX",
+            "--share",
+            "10",
+            "--ledger",
+            "map-country-ledger.json",
+        ],
+    );
+    assert!(country.status.success(), "{country:?}");
+    let country_input = fixture.unrelated.join("saved country.json");
+    std::fs::write(&country_input, &country.stdout).unwrap();
+    let country_input_bytes = std::fs::read(&country_input).unwrap();
+    let country_output = fixture.unrelated.join("country map override.png");
+    let runtime_log = temporary.path().join("runtime arguments.txt");
+
+    let world_map = run_installed_map(
+        &fixture,
+        &[
+            "--input",
+            world_input.to_str().unwrap(),
+            "--projection",
+            "orthographic",
+            "--no-coastlines",
+        ],
+        &runtime_log,
+        false,
+    );
+    assert!(world_map.status.success(), "{world_map:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&world_map.stdout).trim(),
+        world_output.display().to_string()
+    );
+    assert_eq!(std::fs::read(&world_input).unwrap(), world_input_bytes);
+    assert!(
+        std::fs::read(&world_output)
+            .unwrap()
+            .starts_with(b"\x89PNG\r\n\x1a\n")
+    );
+
+    let country_map = run_installed_map(
+        &fixture,
+        &[
+            "--input",
+            country_input.to_str().unwrap(),
+            "--output",
+            country_output.to_str().unwrap(),
+        ],
+        &runtime_log,
+        false,
+    );
+    assert!(country_map.status.success(), "{country_map:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&country_map.stdout).trim(),
+        country_output.display().to_string()
+    );
+    assert_eq!(std::fs::read(&country_input).unwrap(), country_input_bytes);
+    assert!(
+        std::fs::read(&country_output)
+            .unwrap()
+            .starts_with(b"\x89PNG\r\n\x1a\n")
+    );
+
+    let arguments = std::fs::read_to_string(runtime_log).unwrap();
+    let roots = format!(
+        "--support-root\n{}\n--data-root\n{}\n",
+        fixture.prefix.join("share/popcircles").display(),
+        fixture.data_root.display()
+    );
+    assert!(arguments.contains(&roots), "{arguments}");
+    assert!(arguments.contains("--projection\northographic\n--no-coastlines\n"));
+    assert!(arguments.contains("--projection\nplate-carree\n"));
+    assert!(arguments.contains("--output\n"), "{arguments}");
+}
+
+#[test]
+fn installed_map_rejects_incompatible_documents_runtime_failures_and_collisions() {
+    let temporary = tempfile::tempdir().unwrap();
+    let fixture = InstalledCliFixture::new(temporary.path());
+    let runtime = fixture
+        .prefix
+        .join("libexec/popcircles-python/popcircles-python");
+    write_fake_map_runtime(&runtime);
+    let runtime_log = temporary.path().join("runtime arguments.txt");
+    let input = fixture.unrelated.join("saved circle.json");
+    let fixture_result = Fixture::build();
+    let world = fixture_result.run_ok("most-populous", &["--radius-km", "800"]);
+    std::fs::write(&input, &world.stdout).unwrap();
+    let input_bytes = std::fs::read(&input).unwrap();
+
+    let incompatible = fixture.unrelated.join("incompatible.json");
+    std::fs::write(&incompatible, br#"{"document":"table-query"}"#).unwrap();
+    let incompatible_map = run_installed_map(
+        &fixture,
+        &["--input", incompatible.to_str().unwrap()],
+        &runtime_log,
+        false,
+    );
+    assert_ne!(
+        incompatible_map.status.code(),
+        Some(0),
+        "{incompatible_map:?}"
+    );
+    assert!(incompatible_map.stdout.is_empty(), "{incompatible_map:?}");
+    assert!(!incompatible.with_extension("png").exists());
+
+    let output = input.with_extension("png");
+    let failed = run_installed_map(
+        &fixture,
+        &["--input", input.to_str().unwrap()],
+        &runtime_log,
+        true,
+    );
+    assert_ne!(failed.status.code(), Some(0), "{failed:?}");
+    assert!(failed.stdout.is_empty(), "{failed:?}");
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("injected map rendering failure"));
+    assert!(!output.exists());
+    assert_eq!(std::fs::read(&input).unwrap(), input_bytes);
+
+    let existing = b"leave the existing map alone";
+    std::fs::write(&output, existing).unwrap();
+    let log_before_collision = std::fs::read(&runtime_log).unwrap();
+    let collision = run_installed_map(
+        &fixture,
+        &["--input", input.to_str().unwrap()],
+        &runtime_log,
+        false,
+    );
+    assert_ne!(collision.status.code(), Some(0), "{collision:?}");
+    assert!(collision.stdout.is_empty(), "{collision:?}");
+    assert_eq!(std::fs::read(&output).unwrap(), existing);
+    assert_eq!(std::fs::read(&runtime_log).unwrap(), log_before_collision);
 }
 
 fn local_dataset_server(body: &[u8]) -> (String, JoinHandle<()>) {

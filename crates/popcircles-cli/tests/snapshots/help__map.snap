@@ -1,0 +1,16 @@
+---
+source: crates/popcircles-cli/tests/help.rs
+expression: help_for(path)
+---
+Render a map from a saved circle result document
+
+Usage: popcircles map [OPTIONS] --input <PATH>
+
+Options:
+      --input <PATH>             Published circle result document to render
+      --log-level <LEVEL>        How much to report on stderr: `error`, `warn`, `info` or `debug`. It does not govern the progress meter, which answers how far a run has got rather than what happened [default: info]
+      --config <PATH>            Optional configuration file layered over data/config.toml
+      --output <PATH>            Destination PNG; defaults beside the input document
+      --projection <PROJECTION>  Map projection [default: plate-carree]
+      --no-coastlines            Omit coastline data from the map
+  -h, --help                     Print help
