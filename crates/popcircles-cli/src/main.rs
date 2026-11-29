@@ -3,6 +3,7 @@ pub mod boundaries;
 mod commands;
 mod config;
 mod country_breakdown;
+mod coverage;
 mod failure;
 mod observe;
 mod paths;
