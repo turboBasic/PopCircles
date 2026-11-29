@@ -1281,6 +1281,8 @@ local = "out/alternate/1"
     let alternate_flags = vec![
         "--config".to_owned(),
         alternate_config.display().to_string(),
+        "--log-level".to_owned(),
+        "error".to_owned(),
     ];
     let alternate_prepared = run_with(
         fixture.directory.path(),
@@ -1310,6 +1312,12 @@ local = "out/alternate/1"
     let alternate_result: serde_json::Value =
         serde_json::from_slice(&alternate_query.stdout).unwrap();
     assert_eq!(alternate_result["result"]["decimation"], 1);
+    assert_eq!(
+        alternate_result["result"]["circle"]["territory_share"],
+        0.625
+    );
+    assert!(alternate_query.stderr.is_empty(), "{alternate_query:?}");
+    assert!(String::from_utf8_lossy(&alternate_query.stdout).contains("\n  \"result\""));
 
     let mismatch_config = fixture.directory.path().join("mismatch.toml");
     let mismatch = alternate.replace("[combinations.alternate]", "[combinations.mismatch]");
@@ -2635,6 +2643,100 @@ nodata = -3.402823e38
     );
     let document = successful_document(&output);
     assert_eq!(document["provenance"]["dataset"], dataset);
+}
+
+#[test]
+fn world_searches_name_configured_defaults_and_explicit_finer_sources() {
+    let fixture = Fixture::build();
+    let data = fixture.directory.path().join("data");
+    let registry = data.join("registry.toml");
+    let contents = std::fs::read_to_string(&registry).unwrap();
+    let row = r#"
+[datasets.population-count-2020-10arcmin]
+kind = "population-raster"
+path = "data/population/population-count-2020-10arcmin.tif"
+width = 36
+height = 18
+origin_lat = 90.0
+origin_lon = -180.0
+lon_step = 10.0
+lat_step = -10.0
+epsg = 4326
+nodata = -3.402823e38
+"#;
+    std::fs::write(registry, format!("{contents}\n{row}")).unwrap();
+    std::fs::write(
+        data.join("population/population-count-2020-10arcmin.tif"),
+        synthetic_tiff_with(dense),
+    )
+    .unwrap();
+    let config = data.join("config.toml");
+    let contents = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        config,
+        contents.replace(
+            "population_dataset = \"population-count-2020-30arcsec\"",
+            "population_dataset = \"population-count-2020-10arcmin\"",
+        ),
+    )
+    .unwrap();
+
+    let coarse_cache = fixture.directory.path().join("coarse-world-table");
+    let coarse_args = [
+        "--radius-km",
+        "1000",
+        "--cache",
+        coarse_cache.to_str().unwrap(),
+    ];
+    let flags = ["--log-level".to_owned(), "error".to_owned()];
+    let default = run_with(
+        fixture.directory.path(),
+        &flags,
+        "most-populous",
+        &coarse_args,
+    );
+    let default = successful_document(&default);
+    assert_eq!(
+        default["provenance"]["dataset"],
+        "population-count-2020-10arcmin"
+    );
+    assert_eq!(default["provenance"]["decimation"], 1);
+    let cache = Cache::new(&coarse_cache);
+    let header = std::fs::read(cache.header_path()).unwrap();
+    let payload = std::fs::read(cache.payload_path()).unwrap();
+    let warm = successful_document(&run_with(
+        fixture.directory.path(),
+        &flags,
+        "most-populous",
+        &coarse_args,
+    ));
+    assert_eq!(warm, default);
+    assert_eq!(std::fs::read(cache.header_path()).unwrap(), header);
+    assert_eq!(std::fs::read(cache.payload_path()).unwrap(), payload);
+
+    let fine_cache = fixture.directory.path().join("fine-world-table");
+    let fine_ledger = fixture.directory.path().join("fine-world-ledger.json");
+    let fine_args = [
+        "--dataset",
+        "population-count-2020-30arcsec",
+        "--share",
+        "10",
+        "--cache",
+        fine_cache.to_str().unwrap(),
+        "--ledger",
+        fine_ledger.to_str().unwrap(),
+    ];
+    let fine = successful_document(&run_with(
+        fixture.directory.path(),
+        &flags,
+        "smallest-for-share",
+        &fine_args,
+    ));
+    assert_eq!(
+        fine["provenance"]["dataset"],
+        "population-count-2020-30arcsec"
+    );
+    assert_eq!(fine["provenance"]["decimation"], 1);
 }
 
 #[test]
