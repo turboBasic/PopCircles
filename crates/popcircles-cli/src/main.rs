@@ -277,13 +277,18 @@ fn main() -> ExitCode {
 
 fn run(command: Command, config_path: Option<&std::path::Path>) -> Result<String, Failure> {
     let roots = crate::paths::RuntimePaths::discover();
+    let rebuild_invalid_world_cache = matches!(
+        &command,
+        Command::MostPopulous { cached, .. } | Command::SmallestForShare { cached, .. }
+            if cached.table.cache == std::path::Path::new(DEFAULT_CACHE)
+    );
     let command = user_data_defaults(command, &roots);
     let command = select_world_dataset(command, config_path)?;
-    prepare_world_search_table(&command)?;
+    prepare_world_search_table(&command, rebuild_invalid_world_cache)?;
     dispatch(command, config_path, &roots)
 }
 
-fn prepare_world_search_table(command: &Command) -> Result<(), Failure> {
+fn prepare_world_search_table(command: &Command, rebuild_invalid: bool) -> Result<(), Failure> {
     let (Command::MostPopulous { cached, .. } | Command::SmallestForShare { cached, .. }) = command
     else {
         return Ok(());
@@ -291,7 +296,11 @@ fn prepare_world_search_table(command: &Command) -> Result<(), Failure> {
     let cache = Cache::new(&cached.table.cache);
     match commands::CachedTable::open(cached) {
         Ok(_) => return Ok(()),
-        Err(error) if cache.header_path().exists() && cache.payload_path().exists() => {
+        Err(error)
+            if !rebuild_invalid
+                && cache.header_path().exists()
+                && cache.payload_path().exists() =>
+        {
             return Err(error);
         }
         Err(_) => {}

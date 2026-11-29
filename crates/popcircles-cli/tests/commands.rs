@@ -578,6 +578,62 @@ fn world_search_with_missing_raster_gives_download_guidance_without_answer_json(
     );
 }
 
+#[test]
+fn world_search_rebuilds_a_stale_default_cache() {
+    let fixture = Fixture::build();
+    let flags = ["--log-level".to_owned(), "error".to_owned()];
+    let query = || {
+        successful_document(&run_with(
+            fixture.directory.path(),
+            &flags,
+            "most-populous",
+            &["--radius-km", "0"],
+        ))
+    };
+
+    let original = query();
+    let alternate_path = fixture
+        .directory
+        .path()
+        .join("data/population/alternate-population.tif");
+    std::fs::write(&alternate_path, synthetic_tiff()).unwrap();
+    let registry = fixture.directory.path().join("data/registry.toml");
+    let mut registry_text = std::fs::read_to_string(&registry).unwrap();
+    registry_text.push_str(
+        r#"
+
+[datasets.alternate-population]
+kind = "population-raster"
+path = "data/population/alternate-population.tif"
+width = 36
+height = 18
+origin_lat = 90.0
+origin_lon = -180.0
+lon_step = 10.0
+lat_step = -10.0
+epsg = 4326
+nodata = -3.402823e38
+"#,
+    );
+    std::fs::write(registry, registry_text).unwrap();
+    let config = fixture.directory.path().join("data/config.toml");
+    let config_text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(
+        config,
+        config_text.replace(
+            "population_dataset = \"population-count-2020-30arcsec\"",
+            "population_dataset = \"alternate-population\"",
+        ),
+    )
+    .unwrap();
+    let rebuilt = query();
+    assert_eq!(
+        original["provenance"]["dataset"],
+        "population-count-2020-30arcsec"
+    );
+    assert_eq!(rebuilt["provenance"]["dataset"], "alternate-population");
+}
+
 fn assert_no_territory_share(result: &serde_json::Value) {
     assert!(result.get("territory_share").is_none(), "{result}");
 }
