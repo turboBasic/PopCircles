@@ -154,7 +154,7 @@ pub enum RasterError {
     // Separate from `Io` although a `NotFound` is what produces it: an absent raster is the one I/O
     // failure with a next step, and naming the path is what makes the message actionable when the
     // caller passed a path it did not spell.
-    #[error("no raster at {path}; fetch it with `mise run data:get`")]
+    #[error("no raster at {path}")]
     Absent { path: PathBuf },
 
     // Apart from Decode, and deliberately: a file that is not there and a file whose bytes are wrong
@@ -475,7 +475,7 @@ mod tests {
                 RasterError::Absent {
                     path: PathBuf::from("data/population/absent.tif"),
                 },
-                vec!["data/population/absent.tif", "mise run data:get"],
+                vec!["data/population/absent.tif"],
             ),
             (
                 RasterError::Io(std::io::Error::from(std::io::ErrorKind::NotFound)),

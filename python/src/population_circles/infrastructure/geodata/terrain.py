@@ -103,9 +103,14 @@ def load_terrain(
     destination_transform = from_bounds(*padded_bounds, width + 2, height + 2)
     elevation = np.full((height + 2, width + 2), _DESTINATION_NODATA, dtype=np.float32)
     paths = [dataset.file(root) for dataset in datasets]
-    for path in paths:
+    for source, path in zip(datasets, paths, strict=True):
         if not path.is_file():
-            message = f"terrain source is missing at {path}; run `mise run data:get`"
+            key = Path(source.path).stem
+            message = (
+                f"terrain source is missing at {path}; fetch it explicitly with "
+                f"`popcircles data get --dataset {key}` or "
+                f"`mise run data:get -- --dataset {key}` from the checkout"
+            )
             raise ValueError(message)
 
     with ExitStack() as stack:

@@ -198,7 +198,7 @@ impl Prepared {
                 Failure {
                     code: EXIT_MISSING_DATA,
                     message: format!(
-                        "{error}; run `mise run data:get` to fetch the registered country boundary"
+                        "{error}; fetch it explicitly with `popcircles data get --dataset {COUNTRY_BOUNDARY_DATASET}` or `mise run data:get -- --dataset {COUNTRY_BOUNDARY_DATASET}` from the checkout"
                     ),
                 }
             }

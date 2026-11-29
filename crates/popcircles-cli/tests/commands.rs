@@ -1539,13 +1539,35 @@ fn country_input_errors_are_clear_and_non_circle_commands_do_not_read_them() {
         .path()
         .join("data/boundaries/gisco-countries-2024-1m.geojson");
     std::fs::remove_file(&boundary).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // cspell:ignore nonblocking
+    listener.set_nonblocking(true).unwrap();
+    let fetch_url = format!("http://{}/fixture-data", listener.local_addr().unwrap());
+    let registry = fixture.directory.path().join("data/registry.toml");
+    let contents = std::fs::read_to_string(&registry).unwrap();
+    std::fs::write(
+        &registry,
+        contents.replace(
+            "attribution = \"Fixture boundary credit\"",
+            &format!(
+                "bytes = 1\nfetch_url = \"{fetch_url}\"\nlicence = \"Fixture licence\"\nattribution = \"Fixture boundary credit\""
+            ),
+        ),
+    )
+    .unwrap();
     let missing = fixture.run_ok(
         "population-at",
         &["--lat", "45", "--lon", "15", "--radius-km", "0"],
     );
     assert_eq!(missing.status.code(), Some(3), "{missing:?}");
     assert_eq!(missing.stdout, [] as [u8; 0]);
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("mise run data:get"));
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("popcircles data get --dataset gisco-countries-2024-1m")
+    );
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
 
     std::fs::write(&boundary, "not GeoJSON").unwrap();
     let malformed = fixture.run_ok(
@@ -1817,7 +1839,8 @@ fn missing_or_remote_settlements_do_not_affect_non_circle_commands() {
     assert_eq!(missing.status.code(), Some(3), "{missing:?}");
     assert!(missing.stdout.is_empty(), "{missing:?}");
     assert!(
-        String::from_utf8_lossy(&missing.stderr).contains("mise run data:get"),
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("popcircles data get --dataset populated-places-1to10m"),
         "{}",
         String::from_utf8_lossy(&missing.stderr)
     );

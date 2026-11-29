@@ -5,6 +5,8 @@
 // The nine `exit_code_for_*` functions stay private: `Failure`'s constructors are the only callers, and
 // a command that needs a class asks for it by naming the error it holds.
 
+use std::fmt::Write as _;
+
 use popcircles::circle::CountryPopulationError;
 use popcircles::grid::{GridError, GridIndexError};
 use popcircles::kernel::KernelError;
@@ -46,7 +48,21 @@ impl Failure {
     }
 
     pub(crate) fn raster(error: &RasterError) -> Self {
-        Self::new(exit_code_for_raster_error(error), error)
+        let mut failure = Self::new(exit_code_for_raster_error(error), error);
+        if let RasterError::Absent { path } = error {
+            let command = path
+                .file_stem()
+                .and_then(std::ffi::OsStr::to_str)
+                .map_or_else(
+                    || "popcircles data get".to_owned(),
+                    |dataset| format!("popcircles data get --dataset {dataset}"),
+                );
+            let _ = write!(
+                failure.message,
+                "; fetch it explicitly with `{command}` or `mise run data:get` from the checkout"
+            );
+        }
+        failure
     }
 
     pub(crate) fn cache(error: &CacheError) -> Self {
@@ -81,7 +97,18 @@ impl Failure {
     }
 
     pub(crate) fn settlements(error: &SettlementsError) -> Self {
-        Self::new(exit_code_for_settlements_error(error), error)
+        let mut failure = Self::new(exit_code_for_settlements_error(error), error);
+        if let SettlementsError::Read { path, .. } = error {
+            let dataset = path
+                .file_stem()
+                .and_then(std::ffi::OsStr::to_str)
+                .unwrap_or("populated-places-1to10m");
+            let _ = write!(
+                failure.message,
+                "; fetch it explicitly with `popcircles data get --dataset {dataset}` or `mise run data:get -- --dataset {dataset}` from the checkout"
+            );
+        }
+        failure
     }
 
     pub(crate) fn ledger(error: &LedgerError) -> Self {
@@ -136,7 +163,7 @@ const fn exit_code_for_table_error(error: &TableError) -> u8 {
 /// Every disagreement between the file and the declaration is bad input, because the caller chose the
 /// declaration: the registry row `--dataset` names is what the file is being held to, and a file that no
 /// longer answers to its own row is a dataset picked wrongly rather than a broken program. Bytes that are
-/// not there to read are missing data, which is the class that names `mise run data:get`.
+/// not there to read are missing data, which is the class that names an explicit fetch command.
 fn exit_code_for_raster_error(error: &RasterError) -> u8 {
     match error {
         RasterError::Dimensions { .. }
@@ -320,9 +347,20 @@ mod tests {
         );
         assert_eq!(
             exit_code_for_raster_error(&RasterError::Absent {
-                path: std::path::PathBuf::from("data/population/absent.tif")
+                path: std::path::PathBuf::from(
+                    "data/population/population-count-2020-10arcmin.tif",
+                )
             }),
             EXIT_MISSING_DATA
+        );
+        assert!(
+            Failure::raster(&RasterError::Absent {
+                path: std::path::PathBuf::from(
+                    "data/population/population-count-2020-10arcmin.tif",
+                ),
+            })
+            .message
+            .contains("popcircles data get --dataset population-count-2020-10arcmin")
         );
         assert_eq!(
             exit_code_for_raster_error(&RasterError::Io(std::io::Error::from(
@@ -422,11 +460,19 @@ mod tests {
     fn settlement_read_failures_are_missing_data_and_invalid_geojson_is_bad_input() {
         assert_eq!(
             Failure::settlements(&SettlementsError::Read {
-                path: PathBuf::from("data/settlements/places.geojson"),
+                path: PathBuf::from("data/settlements/populated-places-1to10m.geojson"),
                 source: std::io::Error::from(std::io::ErrorKind::NotFound),
             })
             .code,
             EXIT_MISSING_DATA
+        );
+        assert!(
+            Failure::settlements(&SettlementsError::Read {
+                path: PathBuf::from("data/settlements/populated-places-1to10m.geojson"),
+                source: std::io::Error::from(std::io::ErrorKind::NotFound),
+            })
+            .message
+            .contains("popcircles data get --dataset populated-places-1to10m")
         );
         assert_eq!(
             Failure::settlements(&SettlementsError::Empty).code,

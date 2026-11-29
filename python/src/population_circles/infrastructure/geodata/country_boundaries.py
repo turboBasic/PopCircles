@@ -114,21 +114,28 @@ def _registered_boundaries(dataset: BoundaryVector, root: Path) -> CountryBounda
             "country boundary dataset has no registered identifier field", BoundaryIdentityError
         )
     path = dataset.file(root)
+    key = Path(dataset.path).stem
     if not path.is_file():
         _refuse(
-            f"country boundary file is missing at {path}; run mise run data:get",
+            f"country boundary file is missing at {path}; fetch it explicitly with "
+            f"`popcircles data get --dataset {key}` or "
+            f"`mise run data:get -- --dataset {key}` from the checkout",
             FileNotFoundError,
         )
     if path.stat().st_size != dataset.bytes:
         _refuse(
-            f"country boundary file {path} does not match the registry; run mise run data:get",
+            f"country boundary file {path} does not match the registry; fetch it explicitly with "
+            f"`popcircles data get --dataset {key}` or "
+            f"`mise run data:get -- --dataset {key}` from the checkout",
             BoundaryIdentityError,
         )
     with path.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     if digest != dataset.sha256:
         _refuse(
-            f"country boundary file {path} does not match the registry; run mise run data:get",
+            f"country boundary file {path} does not match the registry; fetch it explicitly with "
+            f"`popcircles data get --dataset {key}` or "
+            f"`mise run data:get -- --dataset {key}` from the checkout",
             BoundaryIdentityError,
         )
     return _cached_boundaries(path, dataset.source_id_field, dataset.display_name_field, digest)

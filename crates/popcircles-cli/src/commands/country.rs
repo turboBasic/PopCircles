@@ -641,19 +641,19 @@ fn load_selected_prepared(
     let directory = location.local.as_deref().ok_or_else(|| Failure {
         code: EXIT_MISSING_DATA,
         message: format!(
-            "combination `{}` resolution {resolution} has no local prepared data; run `country fetch --combination {} --resolution {resolution}`",
+            "combination `{}` resolution {resolution} has no local prepared data; run `popcircles country fetch --combination {} --resolution {resolution}`",
             combination.id, combination.id
         ),
     })?;
     let loaded = PreparedManifest::load(directory, &request).map_err(|error| {
         let guidance = if location.remote.is_some() {
             format!(
-                "; run `country prepare --combination {} --resolution {resolution}` or `country fetch --combination {} --resolution {resolution}`",
+                "; run `popcircles country prepare --combination {} --resolution {resolution}` or `popcircles country fetch --combination {} --resolution {resolution}`",
                 combination.id, combination.id
             )
         } else {
             format!(
-                "; run `country prepare --combination {} --resolution {resolution}`",
+                "; run `popcircles country prepare --combination {} --resolution {resolution}`",
                 combination.id
             )
         };

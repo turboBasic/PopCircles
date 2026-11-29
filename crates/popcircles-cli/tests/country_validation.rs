@@ -131,7 +131,7 @@ fn every_registered_country_answers_the_decimated_share_sweep() {
     let boundary = root.join("data/boundaries/gisco-countries-2024-1m.geojson");
     if !raster.is_file() || !boundary.is_file() {
         eprintln!(
-            "skipping country validation: registered raster or GISCO boundary is absent; run `mise run data:get`"
+            "skipping country validation: registered raster or GISCO boundary is absent; fetch `population-count-2020-30arcsec` with `popcircles data get --dataset population-count-2020-30arcsec` and `gisco-countries-2024-1m` with `popcircles data get --dataset gisco-countries-2024-1m`"
         );
         return;
     }

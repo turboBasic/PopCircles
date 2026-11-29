@@ -5,7 +5,7 @@ import hashlib
 import json
 import shutil
 import socket
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NoReturn, cast
 
@@ -664,8 +664,45 @@ def test_country_outline_rejects_a_registry_source_mismatch(tmp_path: Path) -> N
 
 def test_country_outline_names_the_fetch_task_when_its_file_is_missing(tmp_path: Path) -> None:
     answer = circle_of(country_result_document())
-    with pytest.raises(FileNotFoundError, match="mise run data:get"):
+    with pytest.raises(
+        FileNotFoundError,
+        match=r"popcircles data get --dataset gisco-countries-2024-1m.*mise run data:get",
+    ):
         load_outline(answer, country_boundary_registry(), tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("loader_name", "filename", "dataset"),
+    [
+        ("_geojson_text", "ne-lakes.geojson", "ne-lakes"),
+        (
+            "_selected_places",
+            "populated-places-1to10m.geojson",
+            "populated-places-1to10m",
+        ),
+    ],
+)
+def test_missing_map_sources_name_fetch_commands_without_network(
+    loader_name: str,
+    filename: str,
+    dataset: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connections: list[object] = []
+
+    def count_connections(_sock: socket.socket, address: object) -> None:
+        connections.append(address)
+        message = "a missing map source must not trigger a network request"
+        raise AssertionError(message)
+
+    monkeypatch.setattr(socket.socket, "connect", count_connections)
+    loader = cast(Callable[[Path], object], getattr(map_layers_module, loader_name))
+    with pytest.raises(
+        ValueError, match=rf"popcircles data get --dataset {dataset}.*mise run data:get"
+    ):
+        loader(tmp_path / filename)
+    assert connections == []
 
 
 def test_an_unknown_terminal_projection_exits_two() -> None:
