@@ -433,11 +433,16 @@ def payload_bytes(triple: str) -> bytes:
 
 def write_payloads(directory: Path, *, corrupt: str | None = None) -> None:
     for triple in rt.TRIPLES:
-        (directory / f"popcircles-{triple}").write_bytes(payload_bytes(triple))
-        digest = hashlib.sha256(payload_bytes(triple)).hexdigest()
-        if corrupt == triple:
-            digest = "0" * 64
-        (directory / f"popcircles-{triple}.sha256").write_text(f"{digest}\n", encoding="utf-8")
+        for suffix, content in (
+            ("", payload_bytes(triple)),
+            (".tar.gz", f"archive-{triple}".encode()),
+        ):
+            name = f"popcircles-{triple}{suffix}"
+            (directory / name).write_bytes(content)
+            digest = hashlib.sha256(content).hexdigest()
+            if corrupt == name:
+                digest = "0" * 64
+            (directory / f"{name}.sha256").write_text(f"{digest}\n", encoding="utf-8")
 
 
 @dataclass
@@ -493,11 +498,15 @@ def publish_state(
     return state, assets, commit, oid
 
 
-def test_assets_rejects_missing_and_extra_payloads(tmp_path: Path) -> None:
+@pytest.mark.parametrize("missing", [rt.payload_names()[0], rt.payload_names()[2]])
+def test_assets_rejects_missing_payloads(tmp_path: Path, missing: str) -> None:
     write_payloads(tmp_path)
-    (tmp_path / "popcircles-x86_64-unknown-linux-gnu").unlink()
+    (tmp_path / missing).unlink()
     with pytest.raises(rt.TrustError, match="missing"):
         rt.read_payloads(tmp_path)
+
+
+def test_assets_rejects_extra_payloads(tmp_path: Path) -> None:
     write_payloads(tmp_path)
     (tmp_path / "stray.txt").write_text("x", encoding="utf-8")
     with pytest.raises(rt.TrustError, match="extra"):
@@ -511,8 +520,15 @@ def test_assets_requires_nonempty_files(tmp_path: Path) -> None:
         rt.read_payloads(tmp_path)
 
 
-def test_assets_rejects_a_bad_checksum(tmp_path: Path) -> None:
-    write_payloads(tmp_path, corrupt="aarch64-apple-darwin")
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "popcircles-aarch64-apple-darwin",
+        "popcircles-aarch64-apple-darwin.tar.gz",
+    ],
+)
+def test_assets_rejects_a_bad_checksum(tmp_path: Path, payload: str) -> None:
+    write_payloads(tmp_path, corrupt=payload)
     with pytest.raises(rt.TrustError, match="checksum mismatch"):
         rt.require_checksums(rt.read_payloads(tmp_path))
 
@@ -567,13 +583,23 @@ def test_assets_cli_accepts_the_workflow_inventory(
     monkeypatch.setattr("sys.argv", argv)
     assert rt.main() == 0
     verifies = [c for c in state.commands if c[:3] == ("gh", "attestation", "verify")]
-    assert len(verifies) == (4 if with_bundle else 0)
+    assert len(verifies) == (len(rt.payload_names()) if with_bundle else 0)
     assert state.released() == []
 
 
 @pytest.mark.parametrize(
     "invalid",
-    ["missing", "extra", "empty", "directory", "symlink", "checksum", "bundle", "external-bundle"],
+    [
+        "missing",
+        "extra",
+        "empty",
+        "directory",
+        "symlink",
+        "checksum",
+        "archive-checksum",
+        "bundle",
+        "external-bundle",
+    ],
 )
 def test_publish_inventory_failures_never_mutate_a_release(
     publish_state: tuple[PublishState, Path, str, str],
@@ -597,8 +623,9 @@ def test_publish_inventory_failures_never_mutate_a_release(
         (directory / "extra").mkdir()
     elif invalid == "empty":
         binary.write_bytes(b"")
-    elif invalid == "checksum":
-        binary.write_bytes(b"changed")
+    elif invalid in {"checksum", "archive-checksum"}:
+        payload = directory / rt.payload_names()[0 if invalid == "checksum" else 2]
+        payload.write_bytes(b"changed")
     elif invalid == "bundle":
         bundle.unlink()
     else:

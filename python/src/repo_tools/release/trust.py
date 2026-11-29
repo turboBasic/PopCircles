@@ -23,7 +23,12 @@ def payload_names() -> tuple[str, ...]:
     return tuple(
         name
         for triple in TRIPLES
-        for name in (f"popcircles-{triple}", f"popcircles-{triple}.sha256")
+        for name in (
+            f"popcircles-{triple}",
+            f"popcircles-{triple}.sha256",
+            f"popcircles-{triple}.tar.gz",
+            f"popcircles-{triple}.tar.gz.sha256",
+        )
     )
 
 
@@ -215,12 +220,13 @@ def read_payloads(directory: Path, allow: frozenset[str] = frozenset()) -> dict[
 
 def require_checksums(files: dict[str, Path]) -> None:
     for triple in TRIPLES:
-        binary = files[f"popcircles-{triple}"]
-        checksum_path = files[f"popcircles-{triple}.sha256"]
-        digest = hashlib.sha256(binary.read_bytes()).hexdigest()
-        line = checksum_path.read_text(encoding="utf-8").strip()
-        if line != digest and line.split(" ", 1)[0].split("\t", 1)[0] != digest:
-            refuse(f"checksum mismatch for popcircles-{triple}")
+        for suffix in ("", ".tar.gz"):
+            payload_name = f"popcircles-{triple}{suffix}"
+            checksum_path = files[f"{payload_name}.sha256"]
+            digest = hashlib.sha256(files[payload_name].read_bytes()).hexdigest()
+            line = checksum_path.read_text(encoding="utf-8").strip()
+            if line != digest and line.split(" ", 1)[0].split("\t", 1)[0] != digest:
+                refuse(f"checksum mismatch for {payload_name}")
 
 
 def signer(repo: str) -> str:
