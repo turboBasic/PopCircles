@@ -1,0 +1,13 @@
+---
+source: crates/popcircles-cli/tests/help.rs
+expression: help_for(path)
+---
+Download one registered dataset into the application data root
+
+Usage: popcircles data get [OPTIONS] --dataset <KEY>
+
+Options:
+      --dataset <KEY>      Exact key from data/registry.toml
+      --log-level <LEVEL>  How much to report on stderr: `error`, `warn`, `info` or `debug`. It does not govern the progress meter, which answers how far a run has got rather than what happened [default: info]
+      --config <PATH>      Optional configuration file layered over data/config.toml
+  -h, --help               Print help

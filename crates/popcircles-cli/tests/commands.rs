@@ -13,8 +13,12 @@
 // which u32 -> f32 holds exactly.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
 
+use std::fmt::Write as _;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::thread::{self, JoinHandle};
 
 use popcircles::geodesy::LatLon;
 use popcircles::grid::Grid;
@@ -2921,6 +2925,30 @@ impl InstalledCliFixture {
     }
 }
 
+fn local_dataset_server(body: Vec<u8>) -> (String, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let count = stream.read(&mut buffer).unwrap();
+            assert_ne!(count, 0);
+            request.extend_from_slice(&buffer[..count]);
+        }
+        assert!(String::from_utf8_lossy(&request).starts_with("GET /fixture-data "));
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .unwrap();
+        stream.write_all(&body).unwrap();
+    });
+    (format!("http://{address}/fixture-data"), server)
+}
+
 fn stage_support_tree(prefix: &std::path::Path) {
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -2935,6 +2963,55 @@ fn stage_support_tree(prefix: &std::path::Path) {
         support.join("boundaries/coastline-1to110m.geojson"),
     )
     .unwrap();
+}
+
+#[test]
+fn installed_data_get_fetches_one_registered_fixture_to_the_user_data_root() {
+    let temporary = tempfile::tempdir().unwrap();
+    let fixture = InstalledCliFixture::new(temporary.path());
+    let bytes = b"fixture dataset bytes";
+    let digest = hex::encode(Sha256::digest(bytes));
+    let (url, server) = local_dataset_server(bytes.to_vec());
+    let registry = fixture.prefix.join("share/popcircles/data/registry.toml");
+    let mut contents = std::fs::read_to_string(&registry).unwrap();
+    write!(
+        contents,
+        "\n[datasets.fixture-data]\nkind = \"settlement-vector\"\npath = \"data/settlements/fixture-data.geojson\"\nbytes = {}\nsha256 = \"{digest}\"\nfetch_url = \"{url}\"\nlicence = \"Fixture licence\"\nattribution = \"Fixture credit\"\n",
+        bytes.len()
+    )
+    .unwrap();
+    std::fs::write(&registry, &contents).unwrap();
+
+    let output = Command::new(&fixture.executable)
+        .current_dir(&fixture.unrelated)
+        .env("XDG_DATA_HOME", &fixture.xdg_data_home)
+        .args(["data", "get", "--dataset", "fixture-data"])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["dataset"], "fixture-data");
+    assert_eq!(report["licence"], "Fixture licence");
+    assert_eq!(report["attribution"], "Fixture credit");
+    assert_eq!(report["status"], "downloaded");
+    let downloaded = fixture
+        .data_root
+        .join("data/settlements/fixture-data.geojson");
+    assert_eq!(std::fs::read(&downloaded).unwrap(), bytes);
+    assert!(
+        !fixture
+            .prefix
+            .join("share/popcircles/data/settlements/fixture-data.geojson")
+            .exists()
+    );
+    assert_eq!(std::fs::read_to_string(registry).unwrap(), contents);
 }
 
 fn write_relocation_inputs(data_root: &std::path::Path) {

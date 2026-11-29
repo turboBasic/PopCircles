@@ -38,6 +38,7 @@ thiserror.workspace = true
 tempfile.workspace = true
 tiff.workspace = true
 toml.workspace = true
+ureq.workspace = true
 
 # `tests/commands.rs` builds a real cache to run the binary against, and a temporary directory is what
 # keeps that out of the working tree. `tests/help.rs` pins every help surface, which is eleven strings no

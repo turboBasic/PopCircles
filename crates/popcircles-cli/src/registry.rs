@@ -124,23 +124,9 @@ pub(crate) struct BoundaryVector {
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct FetchMetadata {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the explicit downloader added next in #99 consumes the registered size"
-        )
-    )]
     pub(crate) bytes: Option<u64>,
     pub(crate) fetch_url: Option<String>,
     pub(crate) sha256: Option<String>,
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the explicit downloader added next in #99 prints the registered licence"
-        )
-    )]
     pub(crate) licence: Option<String>,
     pub(crate) attribution: Option<String>,
 }
@@ -189,13 +175,6 @@ impl Row {
 }
 
 impl Registry {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the explicit download command added next in #99 consumes these registry rows"
-        )
-    )]
     pub(crate) fn rows(&self) -> impl Iterator<Item = (&str, &Path, &FetchMetadata)> {
         self.datasets
             .iter()

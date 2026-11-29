@@ -18,7 +18,7 @@ use std::process::Command;
 
 /// The help surfaces, each named by the snapshot it writes. `help` itself is clap's own and takes no
 /// arguments of ours, so it is not among them.
-const SURFACES: [(&str, &[&str]); 17] = [
+const SURFACES: [(&str, &[&str]); 19] = [
     ("binary", &[]),
     ("distance", &["distance"]),
     ("grid", &["grid"]),
@@ -28,6 +28,8 @@ const SURFACES: [(&str, &[&str]); 17] = [
     ("country-combinations", &["country", "combinations"]),
     ("country-prepare", &["country", "prepare"]),
     ("country-fetch", &["country", "fetch"]),
+    ("data", &["data"]),
+    ("data-get", &["data", "get"]),
     ("country-smallest", &["country", "smallest"]),
     ("table", &["table"]),
     ("table-build", &["table", "build"]),

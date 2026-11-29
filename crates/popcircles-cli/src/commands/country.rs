@@ -1,8 +1,8 @@
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::time::Duration;
 
 use popcircles::report::{
     CountryListDocument, CountrySelectionReport, CountrySmallestDocument, CountrySourceReport,
@@ -15,6 +15,7 @@ use popcircles::table::CountryTable;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tempfile::Builder;
+use ureq::Agent;
 
 use crate::args::{CountryTableArgs, SearchArgs, SweepArgs};
 use crate::boundaries;
@@ -369,80 +370,62 @@ fn safe_payload_name(value: &str) -> bool {
         && !value.contains('\\')
 }
 
-fn download_file(
+pub(crate) fn download_file(
     url: &str,
     destination: &Path,
     maximum_length: u64,
     allow_http: bool,
 ) -> Result<(u64, String), Failure> {
-    OpenOptions::new()
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(destination)
         .map_err(|error| Failure::bad_input(error.to_string()))?;
-    let protocols = if allow_http { "=http,https" } else { "=https" };
-    // cspell:ignore redir redirs
-    let output = Command::new("curl")
-        .args([
-            "--disable",
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--location",
-            "--disallow-username-in-url",
-            "--max-redirs",
-            "5",
-            "--max-time",
-            "300",
-            "--max-filesize",
-            &maximum_length.to_string(),
-            "--proto",
-            protocols,
-            "--proto-redir",
-            protocols,
-            "--output",
-        ])
-        .arg(destination)
-        .arg(url)
-        .output()
-        .map_err(|error| {
-            Failure::bad_input(format!(
-                "could not start curl while fetching {url}: {error}; install the project tools with mise"
-            ))
-        })?;
-    if !output.status.success() {
-        let _ = fs::remove_file(destination);
-        return Err(Failure::bad_input(format!(
-            "could not fetch {url}: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let mut file = OpenOptions::new()
-        .read(true)
-        .open(destination)
-        .map_err(|error| Failure::bad_input(error.to_string()))?;
-    let length = file
-        .metadata()
-        .map_err(|error| Failure::bad_input(error.to_string()))?
-        .len();
-    if length > maximum_length {
-        let _ = fs::remove_file(destination);
-        return Err(Failure::bad_input(format!(
-            "download from {url} exceeds its declared size limit of {maximum_length} bytes"
-        )));
-    }
-    let mut digest = Sha256::new();
-    let mut buffer = vec![0; 64 * 1024].into_boxed_slice();
-    loop {
-        let count = file
-            .read(&mut buffer)
-            .map_err(|error| Failure::bad_input(format!("could not read {url}: {error}")))?;
-        if count == 0 {
-            break;
+    let result = (|| {
+        let agent = Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(300)))
+            .https_only(!allow_http)
+            .max_redirects(if allow_http { 0 } else { 5 })
+            .build()
+            .new_agent();
+        let mut response = agent
+            .get(url)
+            .call()
+            .map_err(|error| Failure::bad_input(format!("could not fetch {url}: {error}")))?;
+        let mut body = response.body_mut().as_reader();
+        let mut digest = Sha256::new();
+        let mut length = 0_u64;
+        let mut buffer = vec![0; 64 * 1024].into_boxed_slice();
+        loop {
+            let count = body
+                .read(&mut buffer)
+                .map_err(|error| Failure::bad_input(format!("could not read {url}: {error}")))?;
+            if count == 0 {
+                break;
+            }
+            length = length
+                .checked_add(u64::try_from(count).map_err(|error| {
+                    Failure::bad_input(format!("download from {url} is too large: {error}"))
+                })?)
+                .ok_or_else(|| Failure::bad_input(format!("download from {url} is too large")))?;
+            if length > maximum_length {
+                return Err(Failure::bad_input(format!(
+                    "download from {url} exceeds its declared size limit of {maximum_length} bytes"
+                )));
+            }
+            file.write_all(&buffer[..count])
+                .map_err(|error| Failure::bad_input(format!("could not write {url}: {error}")))?;
+            digest.update(&buffer[..count]);
         }
-        digest.update(&buffer[..count]);
+        file.sync_all()
+            .map_err(|error| Failure::bad_input(format!("could not sync {url}: {error}")))?;
+        Ok((length, hex::encode(digest.finalize())))
+    })();
+    if result.is_err() {
+        drop(file);
+        let _ = fs::remove_file(destination);
     }
-    Ok((length, hex::encode(digest.finalize())))
+    result
 }
 
 fn prepared_document(
