@@ -131,7 +131,7 @@ def _run_frozen(
 
 def _stage_support(support_root: Path, boundary_text: str, *, use_existing: bool = False) -> None:
     data = support_root / "data"
-    (data / "boundaries").mkdir(parents=True)
+    (data / "boundaries").mkdir(parents=True, exist_ok=True)
     if not use_existing:
         for name in ("config.toml", "presentation.toml", "registry.toml"):
             shutil.copyfile(_ROOT / "data" / name, data / name)
