@@ -30,6 +30,7 @@ from population_circles.infrastructure.geodata.country_boundaries import (
     load_map_boundaries,
 )
 from population_circles.infrastructure.geodata.dataset_registry import load
+from population_circles.infrastructure.geodata.paths import REPO_ROOT
 from population_circles.presentation.gallery import (
     output as gallery_output,
     page_data as gallery_page_data,
@@ -47,11 +48,16 @@ def render_map_collaborators(
     registry = load() if support_root is None else load(support_root)
 
     def load_render_boundaries(answer: Answer) -> MapBoundaries:
-        boundaries = (
-            load_map_boundaries(answer, registry)
-            if data_root is None
-            else load_map_boundaries(answer, registry, data_root)
-        )
+        if support_root is None:
+            boundaries = (
+                load_map_boundaries(answer, registry)
+                if data_root is None
+                else load_map_boundaries(answer, registry, data_root)
+            )
+        else:
+            boundaries = load_map_boundaries(
+                answer, registry, data_root or REPO_ROOT, support_root=support_root
+            )
         names = boundaries.names if isinstance(boundaries, CountryBoundaries) else {}
         return MapBoundaries(boundaries, names)
 
@@ -113,10 +119,14 @@ def circle_result_collaborators(
     registry = load() if support_root is None else load(support_root)
 
     def load_boundaries(answer: Answer) -> dict[str, BaseGeometry]:
-        return (
-            load_map_boundaries(answer, registry)
-            if data_root is None
-            else load_map_boundaries(answer, registry, data_root)
+        if support_root is None:
+            return (
+                load_map_boundaries(answer, registry)
+                if data_root is None
+                else load_map_boundaries(answer, registry, data_root)
+            )
+        return load_map_boundaries(
+            answer, registry, data_root or REPO_ROOT, support_root=support_root
         )
 
     return CircleResultCollaborators(

@@ -164,7 +164,11 @@ def load_country_boundaries(
 
 
 def load_map_boundaries(
-    answer: Answer, registry: Registry, root: Path = REPO_ROOT
+    answer: Answer,
+    registry: Registry,
+    root: Path = REPO_ROOT,
+    *,
+    support_root: Path | None = None,
 ) -> dict[str, BaseGeometry]:
     if answer.country is not None:
         boundaries = load_country_boundaries(answer, registry, root)
@@ -172,7 +176,11 @@ def load_map_boundaries(
     provenance = (
         answer.caption.country_breakdown.provenance if answer.caption.country_breakdown else None
     )
-    key = provenance.boundary_dataset if provenance is not None else country_boundary_dataset_key()
+    key = (
+        provenance.boundary_dataset
+        if provenance is not None
+        else country_boundary_dataset_key(support_root)
+    )
     dataset = registry.datasets.get(key)
     if dataset is None and provenance is None:
         return {}

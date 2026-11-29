@@ -42,6 +42,7 @@ from population_circles.infrastructure.geodata.country_boundaries import (
     BoundaryIdentityError,
     CountryBoundaries,
     load_country_boundaries,
+    load_map_boundaries as read_map_boundaries,
 )
 from population_circles.infrastructure.geodata.dataset_registry import (
     REPO_ROOT,
@@ -1235,9 +1236,7 @@ def test_main_credits_the_dataset_its_document_names_and_not_a_constant(
     assert drawn == ["the credit the second dataset requires"]
 
 
-def test_installed_renderer_reads_support_and_fetched_map_sources_from_separate_roots(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _write_installed_map_fixture(tmp_path: Path) -> tuple[Path, Path]:
     support_root = tmp_path / "support resources"
     data_root = tmp_path / "user data"
     support_data = support_root / "data"
@@ -1247,7 +1246,7 @@ def test_installed_renderer_reads_support_and_fetched_map_sources_from_separate_
         '[defaults]\ncoastline_dataset = "coastline-fixture"\n'
         'country_combination = "fixture"\n'
         "[combinations.fixture]\n"
-        'boundary_source = "dataset:unavailable-boundaries"\n'
+        'boundary_source = "dataset:boundary-fixture"\n'
     )
     (support_data / "config.toml").write_text(support_text, encoding="utf-8")
     (support_data / "presentation.toml").write_text(
@@ -1260,6 +1259,22 @@ def test_installed_renderer_reads_support_and_fetched_map_sources_from_separate_
         encoding="utf-8",
     )
     digest = "0" * 64
+    boundary_text = json.dumps(
+        {
+            "type": "FeatureCollection",
+            "features": [
+                {
+                    "type": "Feature",
+                    "properties": {"CNTR_ID": "AA", "CNTR_NAME": "Fixture"},
+                    "geometry": {
+                        "type": "Polygon",
+                        "coordinates": [[[70, 15], [90, 15], [90, 35], [70, 35], [70, 15]]],
+                    },
+                }
+            ],
+        }
+    )
+    boundary_digest = hashlib.sha256(boundary_text.encode()).hexdigest()
     (support_data / "registry.toml").write_text(
         f"""[datasets.coastline-fixture]
 kind = "boundary-vector"
@@ -1270,6 +1285,25 @@ source_url = "https://example.invalid/coastline"
 licence = "Test"
 licence_url = "https://example.invalid/licence"
 attribution = ""
+
+[datasets.boundary-fixture]
+kind = "boundary-vector"
+path = "data/boundaries/boundary-fixture.geojson"
+bytes = {len(boundary_text.encode())}
+sha256 = "{boundary_digest}"
+fetch_url = "https://example.invalid/boundaries"
+source_url = "https://example.invalid/boundaries-source"
+licence = "Test"
+licence_url = "https://example.invalid/licence"
+attribution = "Fixture boundary credit"
+format = "GeoJSON"
+crs = "EPSG:4326"
+axis_order = "longitude-latitude"
+feature_count = 1
+revision = "fixture"
+source_id_field = "CNTR_ID"
+display_name_field = "CNTR_NAME"
+identity_policy = "fixture"
 
 [datasets.terrain-fixture]
 kind = "terrain-raster"
@@ -1367,6 +1401,9 @@ attribution = ""
         ),
         encoding="utf-8",
     )
+    boundary_path = user_data / "boundaries/boundary-fixture.geojson"
+    boundary_path.parent.mkdir(parents=True, exist_ok=True)
+    boundary_path.write_text(boundary_text, encoding="utf-8")
     fixtures = {
         "context/lakes-fixture.geojson": {
             "type": "Polygon",
@@ -1401,6 +1438,13 @@ attribution = ""
     terrain_path.parent.mkdir(parents=True)
     terrain_path.write_bytes(b"terrain")
 
+    return support_root, data_root
+
+
+def test_installed_renderer_reads_support_and_fetched_map_sources_from_separate_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    support_root, data_root = _write_installed_map_fixture(tmp_path)
     forbidden_root = tmp_path / "checkout data must not be read"
     monkeypatch.setattr(data_config_module, "_CONFIG_PATH", forbidden_root / "config.toml")
     monkeypatch.setattr(
@@ -1408,6 +1452,21 @@ attribution = ""
     )
     monkeypatch.setattr(map_layers_module, "REPO_ROOT", forbidden_root)
     monkeypatch.setattr(map_layers_module, "load_map_layers", read_map_layers)
+    boundary_roots: list[tuple[Path, Path | None]] = []
+
+    def load_fixture_boundaries(
+        answer: Answer,
+        registry: Registry,
+        root: Path = REPO_ROOT,
+        *,
+        support_root: Path | None = None,
+    ) -> dict[str, BaseGeometry]:
+        boundary_roots.append((root, support_root))
+        boundaries = read_map_boundaries(answer, registry, root, support_root=support_root)
+        assert set(boundaries) == {"AA"}
+        return boundaries
+
+    monkeypatch.setattr(composition, "load_map_boundaries", load_fixture_boundaries)
     monkeypatch.setattr(
         source_selection_module, "registered_map_sources", select_registered_map_sources
     )
@@ -1445,3 +1504,4 @@ attribution = ""
     result = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
     assert "Fixture map credit" in result["render_metadata"]["Copyright"]
     assert terrain_roots == [data_root]
+    assert boundary_roots == [(data_root, support_root)]
