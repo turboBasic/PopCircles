@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import shutil
 import socket
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
@@ -1505,3 +1506,20 @@ def test_installed_renderer_reads_support_and_fetched_map_sources_from_separate_
     assert "Fixture map credit" in result["render_metadata"]["Copyright"]
     assert terrain_roots == [data_root]
     assert boundary_roots == [(data_root, support_root)]
+
+    relocated_support_root = tmp_path / "relocated support resources"
+    shutil.move(support_root, relocated_support_root)
+    relocated_output = tmp_path / "rendered after relocation.png"
+    render_map_use_case.render_file(
+        RenderMapFileRequest(source, relocated_output, PLATE_CARREE),
+        composition.render_map_collaborators(relocated_support_root, data_root),
+    )
+
+    assert relocated_output.read_bytes().startswith(PNG_MAGIC)
+    relocated_result = json.loads(relocated_output.with_suffix(".json").read_text(encoding="utf-8"))
+    assert "Fixture map credit" in relocated_result["render_metadata"]["Copyright"]
+    assert terrain_roots == [data_root, data_root]
+    assert boundary_roots == [
+        (data_root, support_root),
+        (data_root, relocated_support_root),
+    ]

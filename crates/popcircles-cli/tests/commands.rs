@@ -2800,6 +2800,198 @@ fn dataset_build_and_all_cached_commands_agree_with_explicit_inputs() {
 }
 
 #[test]
+fn installed_cli_resolves_resources_after_its_prefix_is_relocated() {
+    let temporary = tempfile::tempdir().unwrap();
+    let fixture = InstalledCliFixture::new(temporary.path());
+
+    let run = |binary: &std::path::Path, args: &[&str]| {
+        Command::new(binary)
+            .current_dir(&fixture.unrelated)
+            .env("XDG_DATA_HOME", &fixture.xdg_data_home)
+            .args([
+                "--config",
+                fixture.config.to_str().unwrap(),
+                "--log-level",
+                "error",
+            ])
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let prepare = run(
+        &fixture.executable,
+        &["country", "prepare", "--combination", "relocation-fixture"],
+    );
+    assert!(prepare.status.success(), "{prepare:?}");
+    let search = run(
+        &fixture.executable,
+        &[
+            "country",
+            "smallest",
+            "--combination",
+            "relocation-fixture",
+            "--country",
+            "XX",
+            "--share",
+            "50",
+        ],
+    );
+    assert!(search.status.success(), "{search:?}");
+    assert!(fixture.data_root.join("out/countries/5858.json").exists());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&search.stdout).unwrap()["document"],
+        "country-smallest"
+    );
+
+    let relocated_executable = fixture.relocate();
+    let prepare = run(
+        &relocated_executable,
+        &[
+            "country",
+            "prepare",
+            "--combination",
+            "relocation-fixture",
+            "--replace",
+        ],
+    );
+    assert!(prepare.status.success(), "{prepare:?}");
+    let search = run(
+        &relocated_executable,
+        &[
+            "country",
+            "smallest",
+            "--combination",
+            "relocation-fixture",
+            "--country",
+            "XX",
+            "--share",
+            "50",
+            "--ledger",
+            fixture
+                .data_root
+                .join("relocated fixture ledger.json")
+                .to_str()
+                .unwrap(),
+        ],
+    );
+    assert!(search.status.success(), "{search:?}");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&search.stdout).unwrap()["document"],
+        "country-smallest"
+    );
+}
+
+struct InstalledCliFixture {
+    prefix: PathBuf,
+    executable: PathBuf,
+    data_root: PathBuf,
+    xdg_data_home: PathBuf,
+    unrelated: PathBuf,
+    config: PathBuf,
+}
+
+impl InstalledCliFixture {
+    fn new(root: &std::path::Path) -> Self {
+        let prefix = root.join("installed prefix");
+        let executable = prefix.join("bin/popcircles");
+        let xdg_data_home = root.join("user data");
+        let data_root = xdg_data_home.join("popcircles");
+        let unrelated = root.join("unrelated working directory");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&data_root).unwrap();
+        std::fs::create_dir_all(&unrelated).unwrap();
+        stage_support_tree(&prefix);
+        std::fs::copy(env!("CARGO_BIN_EXE_popcircles"), &executable).unwrap();
+        write_relocation_inputs(&data_root);
+        let config = write_relocation_config(&data_root);
+        Self {
+            prefix,
+            executable,
+            data_root,
+            xdg_data_home,
+            unrelated,
+            config,
+        }
+    }
+
+    fn relocate(&self) -> PathBuf {
+        let relocated = self.prefix.with_file_name("relocated prefix");
+        std::fs::rename(&self.prefix, &relocated).unwrap();
+        relocated.join("bin/popcircles")
+    }
+}
+
+fn stage_support_tree(prefix: &std::path::Path) {
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("data");
+    let support = prefix.join("share/popcircles/data");
+    std::fs::create_dir_all(support.join("boundaries")).unwrap();
+    for name in ["registry.toml", "config.toml", "presentation.toml"] {
+        std::fs::copy(source.join(name), support.join(name)).unwrap();
+    }
+    std::fs::copy(
+        source.join("boundaries/coastline-1to110m.geojson"),
+        support.join("boundaries/coastline-1to110m.geojson"),
+    )
+    .unwrap();
+}
+
+fn write_relocation_inputs(data_root: &std::path::Path) {
+    let settlements = data_root.join("data/settlements/populated-places-1to10m.geojson");
+    std::fs::create_dir_all(settlements.parent().unwrap()).unwrap();
+    std::fs::write(
+        settlements,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[0,0]},"properties":{"NAME":"Fixture town","ADM0NAME":"Fixture"}}]}"#,
+    )
+    .unwrap();
+    std::fs::write(data_root.join("fixture population.tif"), synthetic_tiff()).unwrap();
+    std::fs::write(
+        data_root.join("fixture boundary.geojson"),
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"CNTR_ID":"XX","NAME_ENGL":"Fixture"},"geometry":{"type":"Polygon","coordinates":[[[-30,-30],[30,-30],[30,30],[-30,30],[-30,-30]]]}}]}"#,
+    )
+    .unwrap();
+}
+
+fn write_relocation_config(data_root: &std::path::Path) -> PathBuf {
+    let config = data_root.join("fixture config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            r#"[defaults]
+country_combination = "relocation-fixture"
+
+[combinations.relocation-fixture]
+population_source = "file:{}"
+boundary_source = "file:{}"
+default_resolution = 1
+
+[combinations.relocation-fixture.population_metadata]
+width = 36
+height = 18
+origin_lat = 90.0
+origin_lon = -180.0
+lon_step = 10.0
+lat_step = -10.0
+epsg = 4326
+nodata = -3.402823e38
+
+[combinations.relocation-fixture.boundary_metadata]
+source_id_field = "CNTR_ID"
+
+[combinations.relocation-fixture.resolutions.1]
+local = "{}"
+"#,
+            data_root.join("fixture population.tif").display(),
+            data_root.join("fixture boundary.geojson").display(),
+            data_root.join("prepared").display(),
+        ),
+    )
+    .unwrap();
+    config
+}
+
+#[test]
 fn table_build_uses_registered_defaults_and_explicit_raster_overrides() {
     let fixture = Fixture::named("tiny");
     register_fixture(&fixture);
