@@ -155,8 +155,10 @@ jobs:
           cp "build/components/popcircles-$TRIPLE.sha256" build/release-assets/
           cp "build/release-artifacts/popcircles-$TRIPLE.tar.gz" build/release-assets/
           cp "build/release-artifacts/popcircles-$TRIPLE.tar.gz.sha256" build/release-assets/
-          "build/components/popcircles-$TRIPLE" --version
           tar -tzf "build/release-artifacts/popcircles-$TRIPLE.tar.gz"
+          mkdir -p build/extracted-release
+          tar -xzf "build/release-artifacts/popcircles-$TRIPLE.tar.gz" -C build/extracted-release
+          build/extracted-release/bin/popcircles --version
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

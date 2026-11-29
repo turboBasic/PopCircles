@@ -159,7 +159,7 @@ def assemble(directory: Path, support_root: Path, output_directory: Path, triple
         (prefix / "libexec").mkdir()
         (prefix / "share/popcircles/data").mkdir(parents=True)
         (prefix / "bin/popcircles").write_bytes(binary.read_bytes())
-        (prefix / "bin/popcircles").chmod(binary.stat().st_mode & 0o777)
+        (prefix / "bin/popcircles").chmod(0o755)
         runtime_root = prefix / "libexec"
         with tarfile.open(runtime, "r:gz") as source:
             _validate_runtime(source)

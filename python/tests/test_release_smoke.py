@@ -29,6 +29,8 @@ def test_complete_archives_use_the_documented_native_build_floors() -> None:
     assert "needs: [package-python, build]" in jobs["assemble"]
     assert "uv run --locked python -m repo_tools.release.artifacts" in jobs["assemble"]
     assert "name: popcircles-final-${{ matrix.triple }}" in jobs["assemble"]
+    assert 'tar -xzf "build/release-artifacts/popcircles-$TRIPLE.tar.gz"' in jobs["assemble"]
+    assert "build/extracted-release/bin/popcircles --version" in jobs["assemble"]
 
 
 def test_the_smoke_dispatches_the_workflow_this_script_watches() -> None:

@@ -20,7 +20,6 @@ def inputs(tmp_path: Path, triple: str) -> tuple[Path, Path]:
     directory.mkdir()
     binary = directory / f"popcircles-{triple}"
     binary.write_bytes(b"rust executable")
-    binary.chmod(0o755)
     write_checksum(binary)
 
     runtime_root = tmp_path / "runtime" / "popcircles-python"
