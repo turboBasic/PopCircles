@@ -492,6 +492,10 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 if [ "$operation" = "coverage" ]; then
+  if [ "${MAP_RUNTIME_FAIL_COVERAGE:-0}" = "1" ]; then
+    echo "injected coverage failure" >&2
+    exit 7
+  fi
   python3 - "$document" <<'PY'
 import json
 import sys
@@ -3640,10 +3644,147 @@ fn run_installed_map(
             "MAP_RUNTIME_FAIL_RENDER",
             if fail_render { "1" } else { "0" },
         )
+        .env("MAP_RUNTIME_FAIL_COVERAGE", "0")
         .args(["--log-level", "error", "map"])
         .args(arguments)
         .output()
         .unwrap()
+}
+
+fn run_installed_command(
+    fixture: &InstalledCliFixture,
+    arguments: &[&str],
+    runtime_log: &std::path::Path,
+    fail_coverage: bool,
+    fail_render: bool,
+) -> Output {
+    let (callback_bin, callback_marker) = installed_rust_callback_canary(fixture);
+    let mut path_entries = vec![callback_bin];
+    if let Some(path) = std::env::var_os("PATH") {
+        path_entries.extend(std::env::split_paths(&path));
+    }
+    let path = std::env::join_paths(path_entries).unwrap();
+    Command::new(&fixture.executable)
+        .current_dir(&fixture.unrelated)
+        .env("XDG_DATA_HOME", &fixture.xdg_data_home)
+        .env("PATH", path)
+        .env("POP_CIRCLES_CALLBACK_MARKER", callback_marker)
+        .env("MAP_RUNTIME_LOG", runtime_log)
+        .env(
+            "MAP_RUNTIME_FAIL_COVERAGE",
+            if fail_coverage { "1" } else { "0" },
+        )
+        .env(
+            "MAP_RUNTIME_FAIL_RENDER",
+            if fail_render { "1" } else { "0" },
+        )
+        .args(["--log-level", "error"])
+        .args(arguments)
+        .output()
+        .unwrap()
+}
+
+fn installed_rust_callback_canary(fixture: &InstalledCliFixture) -> (PathBuf, PathBuf) {
+    let bin = fixture
+        .prefix
+        .parent()
+        .unwrap()
+        .join("Rust callback canary bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let callback = bin.join("popcircles");
+    std::fs::write(
+        &callback,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$POP_CIRCLES_CALLBACK_MARKER\"\nexit 97\n",
+    )
+    .unwrap();
+    let mut permissions = std::fs::metadata(&callback).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(&callback, permissions).unwrap();
+    (
+        bin,
+        fixture
+            .prefix
+            .parent()
+            .unwrap()
+            .join("Rust callback called"),
+    )
+}
+
+fn install_installed_search_data(
+    fixture: &InstalledCliFixture,
+    source: &Fixture,
+    prepared_remote: &str,
+) {
+    let support = fixture.prefix.join("share/popcircles/data");
+    let source_data = source.directory.path().join("data");
+    let user_data = fixture.data_root.join("data");
+    std::fs::create_dir_all(support.join("population")).unwrap();
+    std::fs::create_dir_all(support.join("boundaries")).unwrap();
+    std::fs::create_dir_all(support.join("settlements")).unwrap();
+    std::fs::copy(
+        source_data.join("population/population-count-2020-30arcsec.tif"),
+        support.join("population/fixture-population.tif"),
+    )
+    .unwrap();
+    let boundary_source = source_data.join("boundaries/gisco-countries-2024-1m.geojson");
+    let boundary_target = support.join("boundaries/gisco-countries-2024-1m.geojson");
+    std::fs::copy(&boundary_source, &boundary_target).unwrap();
+    std::fs::create_dir_all(user_data.join("boundaries")).unwrap();
+    std::fs::copy(
+        &boundary_source,
+        user_data.join("boundaries/gisco-countries-2024-1m.geojson"),
+    )
+    .unwrap();
+    std::fs::copy(
+        source_data.join("settlements/populated-places-1to10m.geojson"),
+        support.join("settlements/populated-places-1to10m.geojson"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(user_data.join("settlements")).unwrap();
+    std::fs::copy(
+        source_data.join("settlements/populated-places-1to10m.geojson"),
+        user_data.join("settlements/populated-places-1to10m.geojson"),
+    )
+    .unwrap();
+
+    let mut registry = std::fs::read_to_string(support.join("registry.toml")).unwrap();
+    let boundary_digest = hex::encode(Sha256::digest(std::fs::read(boundary_target).unwrap()));
+    set_toml_value(
+        &mut registry,
+        "datasets.gisco-countries-2024-1m",
+        "sha256",
+        format!("\"{boundary_digest}\""),
+    );
+    set_toml_value(
+        &mut registry,
+        "datasets.gisco-countries-2024-1m",
+        "feature_count",
+        "1",
+    );
+    registry.push_str(
+        r#"
+
+[datasets.fixture-population]
+kind = "population-raster"
+path = "data/population/fixture-population.tif"
+width = 36
+height = 18
+origin_lat = 90.0
+origin_lon = -180.0
+lon_step = 10.0
+lat_step = -10.0
+epsg = 4326
+nodata = -3.402823e38
+"#,
+    );
+    std::fs::write(support.join("registry.toml"), registry).unwrap();
+    std::fs::write(
+        support.join("config.toml"),
+        format!(
+            "[defaults]\npopulation_dataset = \"fixture-population\"\ncountry_combination = \"fixture\"\n\n[combinations.fixture]\npopulation_source = \"dataset:fixture-population\"\nboundary_source = \"dataset:gisco-countries-2024-1m\"\ndefault_resolution = 1\n\n[combinations.fixture.resolutions.1]\nlocal = \"out/countries/fixture/1\"\nremote = \"{prepared_remote}/country-bundle\"\n"
+        ),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -3742,6 +3883,205 @@ fn installed_map_renders_saved_world_and_country_results_without_changing_inputs
     assert!(arguments.contains("--projection\northographic\n--no-coastlines\n"));
     assert!(arguments.contains("--projection\nplate-carree\n"));
     assert!(arguments.contains("--output\n"), "{arguments}");
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One installed-layout contract covers both searches and saved maps.
+fn installed_combined_searches_and_saved_maps_stay_local_and_preserve_outputs() {
+    let temporary = tempfile::tempdir().unwrap();
+    let fixture = InstalledCliFixture::new(temporary.path());
+    let mut network = LocalDatasetCatalog::start(BTreeMap::new());
+    let synthetic = Fixture::build();
+    install_installed_search_data(&fixture, &synthetic, &network.url);
+    let (_, callback_marker) = installed_rust_callback_canary(&fixture);
+    let runtime = fixture
+        .prefix
+        .join("libexec/popcircles-python/popcircles-python");
+    write_fake_map_runtime(&runtime);
+    let runtime_log = temporary.path().join("combined runtime calls.txt");
+
+    let prepared = run_installed_command(
+        &fixture,
+        &["country", "prepare"],
+        &runtime_log,
+        false,
+        false,
+    );
+    assert!(prepared.status.success(), "{prepared:?}");
+    assert_eq!(network.request_count(), 0);
+
+    let world = run_installed_command(
+        &fixture,
+        &[
+            "most-populous",
+            "--dataset",
+            "fixture-population",
+            "--radius-km",
+            "800",
+            "--map",
+        ],
+        &runtime_log,
+        false,
+        false,
+    );
+    assert!(world.status.success(), "{world:?}");
+    let world_document: serde_json::Value = serde_json::from_slice(&world.stdout).unwrap();
+    assert_eq!(world_document["document"], "most-populous");
+    assert_eq!(world_document["result"]["territory_share"], 0.625);
+    assert!(
+        String::from_utf8_lossy(&world.stderr)
+            .contains("Map saved to most-populous-800km-600arcmin.png")
+    );
+    let world_json = fixture.unrelated.join("most-populous-800km-600arcmin.json");
+    let world_png = fixture.unrelated.join("most-populous-800km-600arcmin.png");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&world_json).unwrap()).unwrap(),
+        world_document
+    );
+    assert!(
+        std::fs::read(&world_png)
+            .unwrap()
+            .starts_with(b"\x89PNG\r\n\x1a\n")
+    );
+
+    let country = run_installed_command(
+        &fixture,
+        &[
+            "country",
+            "smallest",
+            "--country",
+            "XX",
+            "--share",
+            "10",
+            "--map",
+        ],
+        &runtime_log,
+        false,
+        false,
+    );
+    assert!(country.status.success(), "{country:?}");
+    let country_document: serde_json::Value = serde_json::from_slice(&country.stdout).unwrap();
+    assert_eq!(country_document["document"], "country-smallest");
+    assert_eq!(
+        country_document["result"]["circle"]["territory_share"],
+        0.625
+    );
+    assert!(
+        String::from_utf8_lossy(&country.stderr)
+            .contains("Map saved to country-XX-smallest-for-share-10-r1.png")
+    );
+    let country_json = fixture
+        .unrelated
+        .join("country-XX-smallest-for-share-10-r1.json");
+    let country_png = fixture
+        .unrelated
+        .join("country-XX-smallest-for-share-10-r1.png");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&std::fs::read(&country_json).unwrap())
+            .unwrap(),
+        country_document
+    );
+    assert!(
+        std::fs::read(&country_png)
+            .unwrap()
+            .starts_with(b"\x89PNG\r\n\x1a\n")
+    );
+
+    for (input, output) in [
+        (&world_json, fixture.unrelated.join("world saved map.png")),
+        (
+            &country_json,
+            fixture.unrelated.join("country saved map.png"),
+        ),
+    ] {
+        let input_before = std::fs::read(input).unwrap();
+        let rendered = run_installed_command(
+            &fixture,
+            &[
+                "map",
+                "--input",
+                input.to_str().unwrap(),
+                "--output",
+                output.to_str().unwrap(),
+            ],
+            &runtime_log,
+            false,
+            false,
+        );
+        assert!(rendered.status.success(), "{rendered:?}");
+        assert_eq!(std::fs::read(input).unwrap(), input_before);
+        assert!(
+            std::fs::read(output)
+                .unwrap()
+                .starts_with(b"\x89PNG\r\n\x1a\n")
+        );
+    }
+
+    let existing_map = fixture.unrelated.join("preserved existing map.png");
+    let existing_bytes = b"keep this installed user's map";
+    std::fs::write(&existing_map, existing_bytes).unwrap();
+    let collision_json = fixture.unrelated.join("collision result.json");
+    let collision = run_installed_command(
+        &fixture,
+        &[
+            "most-populous",
+            "--dataset",
+            "fixture-population",
+            "--radius-km",
+            "850",
+            "--map",
+            "--output",
+            collision_json.to_str().unwrap(),
+            "--map-output",
+            existing_map.to_str().unwrap(),
+        ],
+        &runtime_log,
+        false,
+        false,
+    );
+    assert!(!collision.status.success(), "{collision:?}");
+    assert!(collision.stdout.is_empty(), "{collision:?}");
+    assert_eq!(std::fs::read(&existing_map).unwrap(), existing_bytes);
+    assert!(!collision_json.exists());
+
+    for (radius, fail_coverage, fail_render) in [(900, true, false), (950, false, true)] {
+        let stem = format!("most-populous-{radius}km-600arcmin");
+        let failed = run_installed_command(
+            &fixture,
+            &[
+                "most-populous",
+                "--dataset",
+                "fixture-population",
+                "--radius-km",
+                if radius == 900 { "900" } else { "950" },
+                "--map",
+            ],
+            &runtime_log,
+            fail_coverage,
+            fail_render,
+        );
+        assert!(!failed.status.success(), "{failed:?}");
+        assert!(failed.stdout.is_empty(), "{failed:?}");
+        assert!(!fixture.unrelated.join(format!("{stem}.json")).exists());
+        assert!(!fixture.unrelated.join(format!("{stem}.png")).exists());
+    }
+
+    let operations = std::fs::read_to_string(runtime_log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix("operation="))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        operations,
+        [
+            "coverage", "render", "coverage", "render", "coverage", "render", "coverage", "render",
+            "coverage", "coverage", "coverage", "render"
+        ]
+    );
+    assert_eq!(network.request_count(), 0);
+    assert!(!callback_marker.exists(), "Python called Rust through PATH");
+    network.stop();
 }
 
 #[test]
