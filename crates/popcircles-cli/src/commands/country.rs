@@ -25,7 +25,7 @@ use crate::config::{Combination, Configuration};
 use crate::country_breakdown::Prepared;
 use crate::failure::{EXIT_BAD_INPUT, EXIT_MISSING_DATA, Failure};
 use crate::observe::StderrProgress;
-use crate::prepared::{Loaded, PreparedManifest, Request};
+use crate::prepared::{Loaded, PreparedError, PreparedManifest, Request};
 use crate::registry::{REGISTRY_PATH, Registry};
 
 fn country_ledger_path(directory: &Path, id: &str) -> PathBuf {
@@ -453,6 +453,7 @@ struct SelectedPrepared {
 }
 
 struct QueryPopulation {
+    path: PathBuf,
     grid: popcircles::grid::Grid,
     epsg: u16,
     nodata: f32,
@@ -520,6 +521,7 @@ fn query_population_source(
             .raster(name)
             .map_err(|error| Failure::registry(&error))?;
         Ok(QueryPopulation {
+            path: dataset.raster,
             grid: dataset.grid.grid().map_err(|error| Failure::grid(&error))?,
             epsg: dataset.epsg,
             nodata: dataset.nodata,
@@ -527,10 +529,16 @@ fn query_population_source(
             attribution: dataset.attribution,
         })
     } else {
+        let path = combination
+            .population_source
+            .strip_prefix("file:")
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| Failure::bad_input("invalid population_source"))?;
         let spec = combination
             .population
             .ok_or_else(|| Failure::bad_input("local population source metadata is missing"))?;
         Ok(QueryPopulation {
+            path: PathBuf::from(path),
             grid: spec.grid,
             epsg: spec.epsg,
             nodata: spec.nodata,
@@ -645,34 +653,31 @@ fn load_selected_prepared(
             combination.id, combination.id
         ),
     })?;
-    let loaded = PreparedManifest::load(directory, &request).map_err(|error| {
-        let guidance = if location.remote.is_some() {
-            format!(
-                "; run `popcircles country prepare --combination {} --resolution {resolution}` or `popcircles country fetch --combination {} --resolution {resolution}`",
-                combination.id, combination.id
-            )
-        } else {
-            format!(
-                "; run `popcircles country prepare --combination {} --resolution {resolution}`",
+    let load_failure = |error| {
+        prepared_load_failure(
+            directory,
+            &combination.id,
+            resolution,
+            location.remote.is_some(),
+            &error,
+        )
+    };
+    let loaded = match PreparedManifest::load(directory, &request) {
+        Ok(loaded) => loaded,
+        Err(_error)
+            if !Path::new(directory).join("manifest.json").exists()
+                && population.path.exists()
+                && boundary.path.exists() =>
+        {
+            log::info!(
+                "preparing `{}` resolution {resolution} from local sources",
                 combination.id
-            )
-        };
-        let missing = match &error {
-            crate::prepared::PreparedError::ManifestRead { source, .. }
-            | crate::prepared::PreparedError::PayloadRead { source, .. } => {
-                source.kind() == std::io::ErrorKind::NotFound
-            }
-            _ => false,
-        };
-        Failure {
-            code: if missing {
-                EXIT_MISSING_DATA
-            } else {
-                EXIT_BAD_INPUT
-            },
-            message: format!("prepared data at {} is missing, invalid or mismatched: {error}{guidance}", directory.display()),
+            );
+            Prepared::prepare_combination(combination, resolution, false)?;
+            PreparedManifest::load(directory, &request).map_err(load_failure)?
         }
-    })?;
+        Err(error) => return Err(load_failure(error)),
+    };
     let boundary_digest = loaded
         .manifest
         .boundary_source
@@ -690,6 +695,41 @@ fn load_selected_prepared(
         boundary_name,
         boundary_digest,
     })
+}
+
+fn prepared_load_failure(
+    directory: &Path,
+    combination_id: &str,
+    resolution: u32,
+    has_remote: bool,
+    error: &PreparedError,
+) -> Failure {
+    let guidance = if has_remote {
+        format!(
+            "; run `popcircles country prepare --combination {combination_id} --resolution {resolution}` or `popcircles country fetch --combination {combination_id} --resolution {resolution}`"
+        )
+    } else {
+        format!(
+            "; run `popcircles country prepare --combination {combination_id} --resolution {resolution}`"
+        )
+    };
+    let missing = match &error {
+        PreparedError::ManifestRead { source, .. } | PreparedError::PayloadRead { source, .. } => {
+            source.kind() == std::io::ErrorKind::NotFound
+        }
+        _ => false,
+    };
+    Failure {
+        code: if missing {
+            EXIT_MISSING_DATA
+        } else {
+            EXIT_BAD_INPUT
+        },
+        message: format!(
+            "prepared data at {} is missing, invalid or mismatched: {error}{guidance}",
+            directory.display()
+        ),
+    }
 }
 
 fn load_query_boundary(

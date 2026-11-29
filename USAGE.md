@@ -122,19 +122,37 @@ search() {
 }
 ```
 
-Circle searches use the population map, a list of populated places, and country borders. Fetch them with
-`mise run data:get` before searching; if a file is missing, the command explains how to fetch it.
-Distance, grid and table commands do not need the places or country borders.
+`most-populous` and `smallest-for-share` default to the configured world population dataset, currently
+`population-count-2020-10arcmin`, and the default search table. They reuse a valid table or build one
+from a registered raster already on disk. `country smallest` defaults to the configured
+`gpw-2020-gisco-2024` combination at resolution 2; it reuses a valid prepared bundle or prepares one
+from local population and boundary sources. Queries never download data. If an input is missing, the
+command exits without an answer and prints the matching `popcircles data get` or `popcircles country
+fetch` command. The default installed data set includes the 10-arcminute raster and resolution-2
+country bundle. The 30-arc-second raster and resolution-1 country bundle are explicit downloads:
 
-The Python renderer and Gallery add `territory_share`: the fraction of a territory's geographic area
+```sh
+popcircles data get --dataset population-count-2020-30arcsec
+popcircles country fetch --combination gpw-2020-gisco-2024 --resolution 1
+```
+
+Circle queries also use registered populated places and country borders for their answer metadata. From a
+checkout, build the private Python runtime once with `mise run package:python`; installed releases include
+it.
+
+Before `most-populous`, `smallest-for-share`, or `country smallest` prints an answer, the CLI asks its
+private Python runtime to add `territory_share`: the fraction of a territory's geographic area
 intersected by the circle. The calculation uses the result's spherical Earth model and registered GISCO
 geometry, independent of the population grid. World results use the union of country features, counting
-overlapping land once; country results use the selected feature. Values are between 0 and 1. Raw Rust
-search output omits this field until a Python rendering or Gallery workflow enriches it.
+overlapping land once; country results use the selected feature. Values are between 0 and 1. A circle
+with no measurable area omits the field. A runtime or required coverage failure fails the query without
+printing answer JSON. The published result stays one pretty-printed JSON document.
 
 **The examples below use a coarser map.** Each cell is 10 times wider and taller than a source cell, so
 the search runs faster but places the circle centre less precisely. For the half-world example, this
-coarser map gives the same radius as the full-resolution data. See [Validation][validation].
+coarser map gives the same radius as the full-resolution data. The `search` helper above explicitly
+selects the finer 30-arc-second raster and decimates it by 10; it leaves the configured default unchanged.
+See [Validation][validation].
 
 ### The population inside a circle you name
 
@@ -157,7 +175,8 @@ the previous example and contains 16% of the world's population rather than 10%:
 ```sh
 search most-populous --radius-km 1000
 # {…,"result":{"centre":{"lat":25.125,"lon":79.70833333333331},"radius_km":1000.0,
-#  "population":1254363867.9300776,"share_of_total":0.1616868627727305,"tolerance_persons":0.0,…}}
+#  "population":1254363867.9300776,"share_of_total":0.1616868627727305,
+#  "territory_share":…,"tolerance_persons":0.0,…}}
 ```
 
 ### The smallest circle holding a share
@@ -172,7 +191,7 @@ search smallest-for-share --share 50 --ledger out/radii.json
 #  "centre":{"lat":28.79166666666667,"lon":100.625},"population":3879165388.019252,
 #  "target":{"share":0.5,"persons":3878991299.6618357,"total":7757982599.323671},
 #  "short_below":{"radius_km":3359,"population":3878869485.4163485},"covers_whole_grid":false,
-#  "predicate_slack_persons":0.01196060136531932,…}}}
+#  "predicate_slack_persons":0.01196060136531932,"territory_share":…,…}}}
 ```
 
 3360 km, centred in western China. `short_below` is the other end of the bracket the search proved: that
@@ -225,23 +244,29 @@ mise run popcircles-cli -- country list --config my-data.toml
 #  "boundary_source":{"name":"gisco-countries-2024-1m",…}},"countries":[…]}}
 ```
 
-Country searches read only the prepared tables for the selected combination and resolution. They never
-prepare or fetch data implicitly. If prepared data is missing or invalid, follow the command's guidance
-to run `country prepare` when the raw sources are local, or `country fetch` when a remote prepared
-bundle is configured. Known source and resolution mismatches are refused. The result's `selection`
-names the combination, resolution, population and boundary sources, and fingerprints when available;
-supplied attribution is carried to rendered maps.
+`country smallest` defaults to combination `gpw-2020-gisco-2024` at resolution 2. It reuses a valid
+prepared bundle; if the bundle is missing and both registered raw sources are local, the query prepares
+the bundle and then searches it. It never downloads sources. If a required source is missing, follow the
+command's guidance to run `popcircles country fetch` when a remote prepared bundle is configured, or
+`popcircles data get` for missing registered raw data. Invalid or mismatched prepared bundles are
+refused. The result's `selection` names the combination, resolution, population and boundary sources,
+and fingerprints when available; supplied attribution is carried to rendered maps.
 
 One country uses the same share search, restricted to its uniquely owned population cells. Override the
-configured choices with `--combination` and `--resolution`:
+configured choices with `--combination` and `--resolution`. For a finer answer, select resolution 1:
 
 ```sh
-mise run popcircles-cli -- country smallest --country DE --share 50 \
-  --combination gpw-2020-gisco-2024 --resolution 10
-# {…,"document":"country-smallest","result":{"country":{"id":"DE","name":"Germany",
-#  "iso_alpha2":"DE","boundary_dataset":"gisco-countries-2024-1m",…},
+mise run popcircles-cli -- country smallest --country DE --share 50
+# {…,"document":"country-smallest","result":{"selection":{"combination_id":"gpw-2020-gisco-2024",
+#  "resolution":2,"population_source":{"name":"population-count-2020-10arcmin",…},…},
+#  "country":{"id":"DE","name":"Germany","iso_alpha2":"DE",…},
+#  "population_dataset":"population-count-2020-10arcmin","decimation":2,
 #  "ledger":{"path":"out/countries/4445.json",…},
-#  "circle":{"radius_km":…,"target":{"share":0.5,…},…}}}
+#  "circle":{"radius_km":…,"target":{"share":0.5,…},"territory_share":…,…}}}
+
+mise run popcircles-cli -- country smallest --country DE --share 50 \
+  --combination gpw-2020-gisco-2024 --resolution 1
+# The result's selection reports resolution 1 and the finer population grid.
 ```
 
 Several countries and shares run in one command. Repeat `--country` for each selector; the result orders

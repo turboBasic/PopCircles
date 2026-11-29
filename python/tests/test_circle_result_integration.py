@@ -37,6 +37,30 @@ def run(arguments: list[str], directory: Path) -> subprocess.CompletedProcess[by
     )
 
 
+def stage_coverage_runtime(root: Path) -> None:
+    runtime = root / "build/private-runtime/popcircles-python/popcircles-python"
+    runtime.parent.mkdir(parents=True, exist_ok=True)
+    runtime.write_text(
+        f"""#!{sys.executable}
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[sys.argv.index("--document") + 1])
+document = json.loads(path.read_text(encoding="utf-8"))
+result = document["result"]
+circle = result.get("circle", result)
+if circle.get("radius_km") != 0.0:
+    circle["territory_share"] = 0.625
+else:
+    circle.pop("territory_share", None)
+path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\\n", encoding="utf-8")
+""",
+        encoding="utf-8",
+    )
+    runtime.chmod(0o755)
+
+
 @pytest.fixture(scope="session")
 def numeric_binary() -> Path:
     run(["mise", "run", "build"], REPO_ROOT)
@@ -66,6 +90,7 @@ def test_real_build_reuse_and_missing_raster(
         ],
         REPO_ROOT,
     )
+    stage_coverage_runtime(tmp_path)
     request = CircleResultRequest(
         dataset="tiny",
         share="50",
@@ -100,7 +125,10 @@ def test_real_build_reuse_and_missing_raster(
     assert [arguments[:2] for arguments in calls[:2]] == [["table", "query"], ["table", "build"]]
     first = json.loads(request.document.read_bytes())
     assert first["provenance"]["dataset"] == "tiny"
-    assert first["result"] == json.loads(results[-1].stdout)["result"]
+    cli_result = json.loads(results[-1].stdout)["result"]
+    assert cli_result["circle"]["territory_share"] == 0.625  # noqa: PLR2004 — fake runtime result
+    cli_result["circle"].pop("territory_share")
+    assert first["result"] == cli_result
     assert first["result"]["circle"]["target"]["total"] == 28.0  # noqa: PLR2004 — generated cells sum
 
     (tmp_path / "data/tiny.tif").unlink()
@@ -142,6 +170,7 @@ def test_rust_result_documents_cross_the_python_boundary_with_optional_settlemen
         ],
         REPO_ROOT,
     )
+    stage_coverage_runtime(tmp_path)
     places = [
         {
             "type": "Feature",

@@ -3,6 +3,7 @@ pub mod boundaries;
 mod commands;
 mod config;
 mod country_breakdown;
+mod coverage;
 mod failure;
 mod observe;
 mod paths;
@@ -32,6 +33,7 @@ use failure::{EXIT_FAILURE, Failure};
 use observe::StderrLog;
 use popcircles::geodesy::RadiusKm;
 use popcircles::smallest::Share;
+use popcircles::table::cache::Cache;
 
 /// Without an `about`, clap falls back to the description of the struct `Cli` flattens, and what a user
 /// read first was `LogArgs`'s reasoning, which this `about` is what closed.
@@ -276,9 +278,56 @@ fn main() -> ExitCode {
 
 fn run(command: Command, config_path: Option<&std::path::Path>) -> Result<String, Failure> {
     let roots = crate::paths::RuntimePaths::discover();
+    let rebuild_invalid_world_cache = matches!(
+        &command,
+        Command::MostPopulous { cached, .. } | Command::SmallestForShare { cached, .. }
+            if cached.table.cache == std::path::Path::new(DEFAULT_CACHE)
+    );
     let command = user_data_defaults(command, &roots);
     let command = select_world_dataset(command, config_path)?;
-    dispatch(command, config_path, &roots)
+    prepare_world_search_table(&command, rebuild_invalid_world_cache)?;
+    let needs_coverage = matches!(
+        &command,
+        Command::MostPopulous { .. }
+            | Command::SmallestForShare { .. }
+            | Command::Country {
+                command: CountryCommand::Smallest { .. }
+            }
+    );
+    let document = dispatch(command, config_path, &roots)?;
+    if needs_coverage {
+        coverage::enrich_document(&document, &roots.private_runtime(), &roots)
+    } else {
+        Ok(document)
+    }
+}
+
+fn prepare_world_search_table(command: &Command, rebuild_invalid: bool) -> Result<(), Failure> {
+    let (Command::MostPopulous { cached, .. } | Command::SmallestForShare { cached, .. }) = command
+    else {
+        return Ok(());
+    };
+    let cache = Cache::new(&cached.table.cache);
+    match commands::CachedTable::open(cached) {
+        Ok(_) => return Ok(()),
+        Err(error)
+            if !rebuild_invalid
+                && cache.header_path().exists()
+                && cache.payload_path().exists() =>
+        {
+            return Err(error);
+        }
+        Err(_) => {}
+    }
+
+    let dataset = cached.grid.dataset.as_deref().ok_or_else(|| {
+        Failure::bad_input("a population dataset must be selected before building a search table")
+    })?;
+    log::info!(
+        "no valid table at {}; building one from local dataset `{dataset}`",
+        cached.table.cache.display()
+    );
+    build_table(dataset, cached.grid.grid, None, None, &cached.table).map(|_| ())
 }
 
 fn user_data_defaults(mut command: Command, roots: &crate::paths::RuntimePaths) -> Command {
