@@ -12,6 +12,7 @@ Commands:
   country             List countries and find per-country population circles
   data                Download registered application data explicitly
   table               The summation table and its on-disk cache
+  map                 Render a map from a saved circle result document
   population-at       The population inside a circle of a given ground radius about a coordinate
   most-populous       The most populous circle of a fixed ground radius, over every cell centre of the grid
   smallest-for-share  The smallest circle whose population reaches a share of the table's own total

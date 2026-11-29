@@ -78,6 +78,7 @@ run = "uv run --locked python -m repo_tools.private_runtime_packaging"
 
 [tasks."smoke:python-runtime"]
 description = "Verify the relocated private Python runtime on the current target"
+depends = ["build"]
 run = "uv run --locked python -m repo_tools.private_runtime_smoke"
 
 # Not in `lint` or `ci`: it writes a file and asserts nothing about it, the same reason the benchmarks

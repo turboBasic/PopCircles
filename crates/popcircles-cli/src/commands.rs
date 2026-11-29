@@ -9,6 +9,7 @@ pub(crate) mod country;
 pub(crate) mod data;
 pub(crate) mod distance;
 pub(crate) mod grid;
+pub(crate) mod map;
 pub(crate) mod search;
 pub(crate) mod table;
 
