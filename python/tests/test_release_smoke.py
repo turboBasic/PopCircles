@@ -3,7 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from repo_tools import release_smoke as rs, release_trust as rt
+import repo_tools.release.smoke as rs
+import repo_tools.release.trust as rt
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
 

@@ -204,7 +204,7 @@ that radius, the program reuses its result and does not exercise either spacing 
 
 ## Repeatable benchmark runs
 
-Run `uv run popcircles-bench --help` for the workload list and `uv run popcircles-bench <workload> --help`
+Run `uv run repo-tools bench --help` for the workload list and `uv run repo-tools bench <workload> --help`
 for that workload's required inputs. The named workloads are `table-build`, `kernel`,
 `circle-evaluation`, `world-search`, and `country-search`. They are opt-in; no command fetches input data
 or builds a search table for you. World search needs an existing cache. Country search needs an existing
@@ -215,15 +215,15 @@ The synthetic path is bounded and needs no data. CI runs its record and comparis
 checking timing thresholds. To write a local synthetic record:
 
 ```sh
-uv run popcircles-bench synthetic --iterations 10000
+uv run repo-tools bench synthetic --iterations 10000
 ```
 
 The component workloads use explicit dimensions and settings. For example:
 
 ```sh
-uv run popcircles-bench kernel --width 4320 --height 2160 --radius-km 800 --rows 128
-uv run popcircles-bench table-build --width 4320 --height 2160 --factor 10 --mode discard
-uv run popcircles-bench circle-evaluation --radius-km 800 --centres 1000
+uv run repo-tools bench kernel --width 4320 --height 2160 --radius-km 800 --rows 128
+uv run repo-tools bench table-build --width 4320 --height 2160 --factor 10 --mode discard
+uv run repo-tools bench circle-evaluation --radius-km 800 --centres 1000
 ```
 
 Search workloads also require explicit prepared inputs. For example, give `world-search` a registered
@@ -239,7 +239,7 @@ Compare two commits with the same workload arguments. For example, after setting
 the two commit IDs:
 
 ```sh
-uv run popcircles-bench compare --before "$BASE" --after "$HEAD" synthetic --iterations 10000
+uv run repo-tools bench compare --before "$BASE" --after "$HEAD" synthetic --iterations 10000
 ```
 
 The comparison records one traversal per commit as `first pass`, runs an untimed warmup on each commit,

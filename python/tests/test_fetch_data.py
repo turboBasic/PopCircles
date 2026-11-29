@@ -2,11 +2,11 @@
 # These tests intentionally exercise private implementation details.
 
 import io
-import sys
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from typer.testing import CliRunner
 
 from population_circles.infrastructure.geodata.dataset_registry import (
     PopulationRaster,
@@ -14,8 +14,8 @@ from population_circles.infrastructure.geodata.dataset_registry import (
     _parse as parse,
     load,
 )
-from repo_tools import fetch_data
-from repo_tools.fetch_data import FetchError, acquire
+from repo_tools import cli, data
+from repo_tools.data.get import FetchError, acquire
 
 PAYLOAD = b"hello"
 PAYLOAD_SHA = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
@@ -23,6 +23,7 @@ PAYLOAD_SHA = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
 KEY = "thing-1to2m"
 RELATIVE = f"data/settlements/{KEY}.geojson"
 SOURCE = "https://example.invalid/upstream/thing"
+runner = CliRunner()
 
 
 def registry_text(
@@ -183,10 +184,10 @@ def test_fetch_data_defaults_to_every_dataset(
         return io.BytesIO(PAYLOAD)
 
     monkeypatch.setattr("urllib.request.urlopen", opener)
-    monkeypatch.setattr(fetch_data, "load", lambda: registry)
-    monkeypatch.setattr(fetch_data, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(sys, "argv", ["fetch-data"])
-    assert fetch_data.main() == 0
+    monkeypatch.setattr(data, "load", lambda: registry)
+    monkeypatch.setattr(data, "REPO_ROOT", tmp_path)
+    result = runner.invoke(cli.app, ["data", "get"])
+    assert result.exit_code == 0
     assert requested == ["https://example.invalid/thing.geojson"] * 2
 
 
@@ -199,25 +200,25 @@ def test_fetch_data_selects_one_dataset(tmp_path: Path, monkeypatch: pytest.Monk
         return io.BytesIO(PAYLOAD)
 
     monkeypatch.setattr("urllib.request.urlopen", opener)
-    monkeypatch.setattr(fetch_data, "load", lambda: registry)
-    monkeypatch.setattr(fetch_data, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(sys, "argv", ["fetch-data", "--dataset", "second"])
-    assert fetch_data.main() == 0
+    monkeypatch.setattr(data, "load", lambda: registry)
+    monkeypatch.setattr(data, "REPO_ROOT", tmp_path)
+    result = runner.invoke(cli.app, ["data", "get", "--dataset", "second"])
+    assert result.exit_code == 0
     assert requested == ["https://example.invalid/thing.geojson"]
     assert (tmp_path / "data/settlements/second.geojson").is_file()
     assert not (tmp_path / "data/settlements/first.geojson").exists()
 
 
 def test_fetch_data_refuses_an_unknown_dataset_before_request(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     registry = parse(registry_text())
     monkeypatch.setattr("urllib.request.urlopen", refusing())
-    monkeypatch.setattr(fetch_data, "load", lambda: registry)
-    monkeypatch.setattr(fetch_data, "REPO_ROOT", tmp_path)
-    monkeypatch.setattr(sys, "argv", ["fetch-data", "--dataset", "missing"])
-    assert fetch_data.main() == 1
-    assert "unknown dataset 'missing'" in capsys.readouterr().err
+    monkeypatch.setattr(data, "load", lambda: registry)
+    monkeypatch.setattr(data, "REPO_ROOT", tmp_path)
+    result = runner.invoke(cli.app, ["data", "get", "--dataset", "missing"])
+    assert result.exit_code == 1
+    assert "unknown dataset 'missing'" in result.output
     assert not target(tmp_path).exists()
 
 

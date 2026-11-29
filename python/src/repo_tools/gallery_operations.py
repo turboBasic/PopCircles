@@ -1,4 +1,3 @@
-import argparse
 import hashlib
 import json
 import re
@@ -525,42 +524,7 @@ def publish(*, refresh_country_sweep: bool = False) -> None:
             retained = retain_for_retry(asset)
             message = (
                 f"gallery asset upload failed; saved {retained} for retry. Run `uv run "
-                f"publish-gallery retry {asset.name}`: {error}"
+                f"repo-tools gallery retry {asset.name}`: {error}"
             )
             raise PublishGalleryError(message) from error
         dispatch_and_watch(asset.name)
-
-
-def parse(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Build and hand off the PopCircles Pages gallery.")
-    commands = parser.add_subparsers(dest="command", required=True)
-    publish_command = commands.add_parser("publish", help="build, upload and deploy the gallery")
-    publish_command.add_argument("--refresh-country-sweep", action="store_true")
-    stage_command = commands.add_parser("stage", help="download and validate a gallery handoff ZIP")
-    stage_command.add_argument("asset_name")
-    cleanup_command = commands.add_parser("cleanup", help="remove superseded handoff ZIP assets")
-    cleanup_command.add_argument("asset_name")
-    retry_command = commands.add_parser("retry", help="upload and deploy a saved gallery ZIP")
-    retry_command.add_argument("asset_name")
-    return parser.parse_args(argv)
-
-
-def main(argv: list[str] | None = None) -> int:
-    args = parse(argv)
-    try:
-        if args.command == "publish":
-            publish(refresh_country_sweep=args.refresh_country_sweep)
-        elif args.command == "stage":
-            stage(args.asset_name)
-        elif args.command == "cleanup":
-            cleanup(args.asset_name)
-        elif args.command == "retry":
-            retry_publish(args.asset_name)
-    except PublishGalleryError as error:
-        print(f"publish-gallery: {error}", file=sys.stderr)
-        return 1
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

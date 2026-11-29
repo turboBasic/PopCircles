@@ -3,23 +3,14 @@ name = "popcircles-tools"
 version = "0.0.0"
 description = "Data preparation and map rendering tooling for PopCircles"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = ["typer>=0.20.0"]
 
 [project.urls]
 Repository = "https://github.com/turboBasic/PopCircles"
 
-# The three repository tools reach their subjects through REPO_ROOT rather than an argument, so an
-# entry point is what lets a hook and a mise task call one without naming where its file sits.
+# One entry point gives hooks, tasks and maintainers the same nested command surface.
 [project.scripts]
-popcircles-bench = "repo_tools.bench:main"
-capture-agent-answer = "repo_tools.capture_agent_answer:main"
-fetch-data = "repo_tools.fetch_data:main"
-lint-docs = "repo_tools.lint_docs:main"
-lint-version-bumps = "repo_tools.lint_version_bumps:main"
-post-agent-answer = "repo_tools.post_agent_answer:main"
-publish-gallery = "repo_tools.publish_gallery:main"
-release-smoke = "repo_tools.release_smoke:main"
-release-trust = "repo_tools.release_trust:main"
+repo-tools = "repo_tools.cli:app"
 visualizer = "population_circles.presentation.cli:app"
 
 [build-system]
@@ -74,6 +65,14 @@ ignore = [
   "FBT002",  # Typer maps boolean CLI flags to function parameters with false defaults.
   "PLR0913", # Typer exposes each CLI option as a separate handler parameter.
   "PLR0917", # Typer invokes handlers with each parsed CLI option as an argument.
+]
+"python/src/repo_tools/bench/__init__.py" = [
+  "FBT002",  # Typer maps boolean CLI flags to function parameters with false defaults.
+  "PLR0913", # Typer exposes benchmark inputs as one option per handler parameter.
+  "PLR0917", # Typer invokes benchmark handlers with each parsed option.
+]
+"python/src/repo_tools/gallery/__init__.py" = [
+  "FBT002", # Typer maps boolean CLI flags to function parameters with false defaults.
 ]
 "python/src/population_circles/application/use_cases/build_gallery.py" = [
   "T201", # what was drawn and what was skipped is this command's output, not debug printing

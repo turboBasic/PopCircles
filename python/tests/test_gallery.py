@@ -1,1241 +1,653 @@
-# pyright: reportPrivateUsage=false
-# These tests intentionally exercise private implementation details.
-
 import json
-import shutil
+import re
+import stat
 import subprocess
-from collections.abc import Sequence
-from dataclasses import replace
+import time
+import tomllib
+import zipfile
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
-from unittest.mock import Mock
+from typing import cast
 
-import numpy as np
 import pytest
-import rasterio
-from matplotlib import pyplot as plt
-from matplotlib.figure import Figure
-from PIL import Image
-from rasterio.transform import from_origin
-from shapely.geometry import box
-from shapely.geometry.base import BaseGeometry
-from typer.testing import CliRunner
 
-import population_circles.application.use_cases.build_gallery as gallery_module
-import population_circles.application.use_cases.country_sweep as country_sweep_module
-import population_circles.infrastructure.geodata.map_layers as map_layers_module
-import population_circles.presentation.gallery.output as gallery_output
-import population_circles.presentation.gallery.rendering as rendering_module
-import population_circles.presentation.maps.presentation_config as presentation_config_module
-import population_circles.presentation.maps.render_map as render_map_module
-import population_circles.presentation.maps.source_selection as source_selection_module
-import population_circles.presentation.maps.terrain as terrain_module
-from population_circles import composition
-from population_circles.application.errors import PopulationApplicationError
-from population_circles.application.ports import PopulationCommandResult, PopulationRunner
-from population_circles.application.use_cases.build_gallery import (
-    GalleryBuildCollaborators,
-    GalleryBuildRequest,
-    Skipped,
-    build as build_workflow,
-)
-from population_circles.application.use_cases.country_sweep import (
-    CountryRefresh,
-    GalleryFigure,
-)
-from population_circles.documents.result_document import CIRCLE_KINDS, Answer, circle_of
-from population_circles.infrastructure.geodata.data_config import country_boundary_dataset_key
-from population_circles.infrastructure.geodata.dataset_registry import (
-    REPO_ROOT,
-    MapContextVector,
-    Registry,
-    SettlementVector,
-    TerrainRaster,
-    load,
-)
-from population_circles.infrastructure.geodata.map_layers import (
-    UnregisteredDatasetError,
-    load_map_layers as real_load_map_layers,
-    registered_coastline,
-)
-from population_circles.presentation import cli
-from population_circles.presentation.gallery.output import write_header_background
-from population_circles.presentation.gallery.page_data import Drawn
-from population_circles.presentation.maps.frame import Frame
-from population_circles.presentation.maps.presentation_config import (
-    _PRESENTATION_CONFIG as PRESENTATION_CONFIG,
-)
-from population_circles.presentation.maps.source_selection import (
-    registered_map_sources as real_registered_map_sources,
-)
-from population_circles_test_support import (
-    CORPUS,
-    DATASET,
-    EXPECTED_COUNTRY_CLI_CALLS,
-    WORLD_POPULATION,
-    WORLD_RADIUS_KM,
-    WORLD_SHARE,
-    configured_country,
-    country_cli,
-    country_sweep,
-    fixture_boundaries,
-    fixture_map_layers,
-    fixture_registered_map_sources,
-    gallery_document as document,
-    swept_country,
-    transparent_terrain,
-    use_coastline_fixture,
-    written,
-)
+from population_circles.application.use_cases.build_gallery import GalleryBuildRequest
+from repo_tools import gallery_operations as pg
 
 
-def build(
-    corpus: Path,
-    output: Path,
-    run_population_command: PopulationRunner,
-    *,
-    country_refresh: CountryRefresh | None = None,
-    cache_directory: Path | None = None,
-) -> tuple[list[GalleryFigure], list[Skipped]]:
-    return build_workflow(
-        GalleryBuildRequest(corpus, output, country_refresh, cache_directory),
-        composition.gallery_build_collaborators(run_population_command),
+def test_gallery_publish_reuses_the_saved_country_sweep() -> None:
+    tasks = tomllib.loads((pg.REPO_ROOT / "mise.toml").read_text(encoding="utf-8"))["tasks"]
+
+    assert "--refresh-country-sweep" not in tasks["gallery:publish"]["run"]
+
+
+def write_json(path: Path, payload: dict[str, object]) -> None:
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def country_result(kind: str, combination: str = "fixture") -> dict[str, object]:
+    return {
+        "document": kind,
+        "result": {"selection": {"combination_id": combination, "resolution": 10}},
+    }
+
+
+def no_sleep(_seconds: float) -> None:
+    pass
+
+
+@dataclass
+class FakeGitHub:
+    releases: list[dict[str, object]] = field(
+        default_factory=lambda: cast(list[dict[str, object]], [])
     )
+    runs: list[tuple[int, str]] = field(default_factory=lambda: cast(list[tuple[int, str]], []))
+    fail: str | None = None
+    commands: list[tuple[str, ...]] = field(default_factory=lambda: cast(list[tuple[str, ...]], []))
+    uploaded: list[str] = field(default_factory=lambda: cast(list[str], []))
+    zip_files: list[tuple[str, ...]] = field(
+        default_factory=lambda: cast(list[tuple[str, ...]], [])
+    )
+    watched: list[int] = field(default_factory=lambda: cast(list[int], []))
+    display_titles: dict[int, str] = field(default_factory=lambda: cast(dict[int, str], {}))
+    concurrent_dispatch: bool = False
+
+    def __call__(self, *args: str, cwd: Path = pg.REPO_ROOT) -> subprocess.CompletedProcess[str]:  # noqa: C901, PLR0912
+        del cwd
+        self.commands.append(args)
+        output = ""
+        if args[:3] == ("git", "rev-parse", "--abbrev-ref"):
+            output = "main\n"
+        elif args[:3] == ("gh", "auth", "status"):
+            if self.fail == "auth":
+                return self.failed(args, "not authenticated")
+        elif args[:3] == ("gh", "release", "list"):
+            output = json.dumps(self.releases)
+        elif args[:3] == ("gh", "release", "create"):
+            self.releases.append({"tagName": pg.RELEASE_TAG, "isDraft": True})
+        elif args[:3] == ("gh", "release", "upload"):
+            if self.fail == "upload":
+                return self.failed(args, "upload denied")
+            archive = Path(args[-1])
+            with zipfile.ZipFile(archive) as zipped:
+                self.zip_files.append(tuple(zipped.namelist()))
+            self.uploaded.append(archive.name)
+            for release in self.releases:
+                if release["tagName"] == pg.RELEASE_TAG:
+                    assets = cast(list[str], release.setdefault("assets", []))
+                    assets.append(archive.name)
+        elif args[:3] == ("gh", "run", "list"):
+            if args[args.index("--json") + 1] == "databaseId":
+                output = "\n".join(str(identifier) for identifier, _ in self.runs)
+            else:
+                output = "\n".join(
+                    f"{identifier}\t{url}\t{self.display_titles.get(identifier, 'Existing run')}"
+                    for identifier, url in self.runs
+                )
+        elif args[:3] == ("gh", "workflow", "run"):
+            if self.fail == "dispatch":
+                return self.failed(args, "dispatch denied")
+            if self.concurrent_dispatch:
+                identifier = max((run_id for run_id, _ in self.runs), default=0) + 1
+                self.runs.insert(0, (identifier, f"https://github.test/runs/{identifier}"))
+                self.display_titles[identifier] = "Unrelated concurrent dispatch"
+            identifier = max((run_id for run_id, _ in self.runs), default=0) + 1
+            self.runs.insert(0, (identifier, f"https://github.test/runs/{identifier}"))
+            asset_name = next(
+                value.removeprefix("asset_name=")
+                for value in args
+                if value.startswith("asset_name=")
+            )
+            self.display_titles[identifier] = f"Gallery {asset_name}"
+        elif args[:3] == ("gh", "run", "watch"):
+            identifier = int(args[3])
+            self.watched.append(identifier)
+            if self.fail == "watch":
+                return self.failed(args, "deployment failed")
+        else:
+            raise AssertionError(f"unexpected command: {args}")  # noqa: EM102, TRY003
+        return subprocess.CompletedProcess(args, 0, stdout=output, stderr="")
+
+    @staticmethod
+    def failed(args: tuple[str, ...], message: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr=message)
 
 
-def test_gallery_rejects_identical_input_and_output_before_creating_paths(tmp_path: Path) -> None:
-    path = tmp_path / "gallery"
+@pytest.fixture
+def layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    results = tmp_path / "results"
+    results.mkdir()
+    write_json(results / "world.json", {"document": "most-populous"})
+    write_json(results / "country-sweep-other.json", country_result("country-sweep", "other"))
+    build = tmp_path / "build"
+    site = build / "gallery"
+    site.mkdir(parents=True)
+    (site / "index.html").write_text("previous site", encoding="utf-8")
+    config = tmp_path / "data" / "config.toml"
+    registry = tmp_path / "data" / "registry.toml"
+    config.parent.mkdir()
+    config.write_text("[defaults]\n", encoding="utf-8")
+    registry.write_text("[datasets]\n", encoding="utf-8")
+    monkeypatch.setattr(pg, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(pg, "RESULTS", results)
+    monkeypatch.setattr(pg, "BUILD", build)
+    monkeypatch.setattr(pg, "SITE", site)
+    monkeypatch.setattr(pg, "CONFIG", config)
+    monkeypatch.setattr(pg, "REGISTRY", registry)
+    return results, site
 
-    with pytest.raises(PopulationApplicationError, match="non-overlapping"):
-        build_workflow(GalleryBuildRequest(path, path), Mock())
 
-    assert not path.exists()
-
-
-@pytest.mark.parametrize("layout", ["corpus_under_output", "output_under_corpus"])
-def test_gallery_rejects_nested_input_and_output_without_mutation(
-    tmp_path: Path, layout: str
-) -> None:
-    if layout == "corpus_under_output":
-        output = tmp_path / "gallery"
+def successful_build(
+    seen: list[tuple[Path, bool, Path | None]] | None = None,
+) -> Callable[..., tuple[list[object], list[object]]]:
+    def build(
+        request: GalleryBuildRequest,
+        _collaborators: object,
+    ) -> tuple[list[object], list[object]]:
+        corpus = request.corpus
+        output = request.output
+        country_refresh = request.country_refresh
+        cache_directory = request.cache_directory
+        if seen is not None:
+            seen.append((corpus, country_refresh == "sweep", cache_directory))
+        assert (corpus / "world.json").is_file()
+        assert corpus != pg.RESULTS
         output.mkdir()
-        (output / "keep.txt").write_text("keep", encoding="utf-8")
-        corpus = output / "assets" / "corpus"
-        corpus.mkdir(parents=True)
-    else:
-        corpus = tmp_path / "corpus"
-        corpus.mkdir()
-        output = corpus / "gallery"
-    written(corpus, "world.json", document("most-populous"))
-    source = corpus / "world.json"
-    original = source.read_bytes()
+        (output / "index.html").write_text("new site", encoding="utf-8")
+        (output / "map.png").write_bytes(b"map")
+        write_json(
+            output / "world.json",
+            {"document": "most-populous", "render_metadata": {"Title": "World"}},
+        )
+        write_json(
+            output / "country-fixture-10-AA-half.json",
+            {"document": "country-smallest", "render_metadata": {"Title": "Alpha"}},
+        )
+        write_json(corpus / "country-sweep-fixture-10-half.json", country_result("country-sweep"))
+        write_json(corpus / "country-fixture-10-AA-half.json", country_result("country-smallest"))
+        return [], []
 
-    with pytest.raises(PopulationApplicationError, match="non-overlapping"):
-        build_workflow(GalleryBuildRequest(corpus, output), Mock())
-
-    assert source.read_bytes() == original
-    if layout == "corpus_under_output":
-        assert (output / "keep.txt").read_text(encoding="utf-8") == "keep"
-    else:
-        assert not output.exists()
+    return build
 
 
-def test_gallery_rejects_resolved_symlink_aliases_before_mutation(tmp_path: Path) -> None:
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    written(corpus, "world.json", document("most-populous"))
-    alias = tmp_path / "corpus-alias"
-    alias.symlink_to(corpus, target_is_directory=True)
-
-    with pytest.raises(PopulationApplicationError, match="non-overlapping"):
-        build_workflow(GalleryBuildRequest(corpus, alias), Mock())
-
-    assert (corpus / "world.json").is_file()
-    assert alias.is_symlink()
-
-
-@pytest.mark.parametrize("alias_kind", ["symlink", "hardlink"])
-def test_gallery_rejects_output_document_aliases_before_mutation(
-    tmp_path: Path, alias_kind: str
+def test_publish_builds_in_isolation_persists_rendered_results_and_waits_for_run_id(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    corpus = tmp_path / "corpus"
-    output = tmp_path / "gallery"
-    corpus.mkdir()
-    output.mkdir()
-    written(corpus, "world.json", document("most-populous"))
-    source = corpus / "world.json"
-    original = source.read_bytes()
-    destination = output / source.name
-    if alias_kind == "symlink":
-        destination.symlink_to(source)
-    else:
-        destination.hardlink_to(source)
-
-    with pytest.raises(PopulationApplicationError, match=r"input corpus|aliases input"):
-        build_workflow(GalleryBuildRequest(corpus, output), Mock())
-
-    assert source.read_bytes() == original
-    assert destination.is_file()
-
-
-@pytest.mark.parametrize("alias_kind", ["symlink", "hardlink"])
-def test_gallery_rejects_existing_generated_json_aliases_before_mutation(
-    tmp_path: Path, alias_kind: str
-) -> None:
-    corpus = tmp_path / "corpus"
-    output = tmp_path / "gallery"
-    corpus.mkdir()
-    output.mkdir()
-    written(corpus, "world.json", document("most-populous"))
-    source = corpus / "world.json"
-    original = source.read_bytes()
-    destination = output / "country-xx.json"
-    if alias_kind == "symlink":
-        destination.symlink_to(source)
-    else:
-        destination.hardlink_to(source)
-
-    with pytest.raises(
-        PopulationApplicationError,
-        match=r"aliases input corpus|points into the input corpus",
-    ):
-        build_workflow(GalleryBuildRequest(corpus, output), Mock())
-
-    assert source.read_bytes() == original
-    assert destination.is_file()
-
-
-@pytest.mark.parametrize("alias_kind", ["symlink", "hardlink"])
-def test_gallery_rejects_existing_generated_png_aliases_before_mutation(
-    tmp_path: Path, alias_kind: str
-) -> None:
-    corpus = tmp_path / "corpus"
-    output = tmp_path / "gallery"
-    corpus.mkdir()
-    output.mkdir()
-    written(corpus, "world.json", document("most-populous"))
-    source = corpus / "world.json"
-    original = source.read_bytes()
-    destination = output / "country-xx.png"
-    if alias_kind == "symlink":
-        destination.symlink_to(source)
-    else:
-        destination.hardlink_to(source)
-
-    with pytest.raises(
-        PopulationApplicationError, match=r"aliases input corpus|points into the input corpus"
-    ):
-        build_workflow(GalleryBuildRequest(corpus, output), Mock())
-
-    assert source.read_bytes() == original
-    assert destination.is_file()
-
-
-CLI_ERROR_EXIT = 2
-REFRESH_OPTION_COUNT = 2
-VISIBLE_FOOTER = (
-    "© Andrii Melnyk, 2026, https://github.com/turboBasic/PopCircles · "
-    "© EuroGeographics for the administrative boundaries"
-)
-PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-HEADER_ASPECT_RATIO = 2
-COASTLINE_CREDIT = "© EuroGeographics for the administrative boundaries"
-
-
-@pytest.fixture(autouse=True)
-def keep_gallery_tests_serial_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    def one_worker(count: int) -> int:
-        return min(1, count)
-
-    monkeypatch.setattr(composition, "load_map_boundaries", fixture_boundaries)
-    monkeypatch.setattr(
-        source_selection_module,
-        "registered_map_sources",
-        fixture_registered_map_sources,
+    results, site = layout
+    previous = {path.name: path.read_bytes() for path in results.iterdir()}
+    github = FakeGitHub(
+        releases=[{"tagName": pg.RELEASE_TAG, "isDraft": True, "assets": ["old.zip"]}],
+        runs=[(41, "https://github.test/runs/41")],
+        concurrent_dispatch=True,
     )
-    monkeypatch.setattr(rendering_module, "_render_worker_count", one_worker)
-    monkeypatch.setattr(rendering_module, "load_map_boundaries", fixture_boundaries)
-    monkeypatch.setattr(map_layers_module, "load_map_layers", fixture_map_layers)
-    monkeypatch.setattr(render_map_module, "prepare_terrain", transparent_terrain)
+    seen: list[tuple[Path, bool, Path | None]] = []
+    monkeypatch.setattr(pg, "run", github)
+    monkeypatch.setattr(pg, "build_gallery", successful_build(seen))
+    monkeypatch.setattr(time, "sleep", no_sleep)
+
+    pg.publish(refresh_country_sweep=True)
+
+    assert len(seen) == 1
+    assert seen[0][1]
+    assert seen[0][2] == pg.BUILD / ".gallery-cache"
+    assert seen[0][0] != results
+    assert (site / "index.html").read_text(encoding="utf-8") == "new site"
+    assert (site / ".nojekyll").is_file()
+    assert json.loads((results / "world.json").read_text())["render_metadata"] == {"Title": "World"}
+    assert (results / "country-sweep-other.json").read_bytes() == previous[
+        "country-sweep-other.json"
+    ]
+    assert json.loads((results / "country-sweep-fixture-10-half.json").read_text())["document"] == (
+        "country-sweep"
+    )
+    assert json.loads((results / "country-fixture-10-AA-half.json").read_text())["document"] == (
+        "country-smallest"
+    )
+    assert json.loads((results / "country-fixture-10-AA-half.json").read_text())[
+        "render_metadata"
+    ] == {"Title": "Alpha"}
+    assert len(github.uploaded) == 1
+    assert re.fullmatch(r"gallery-\d{8}T\d{12}Z-[0-9a-f]{32}\.zip", github.uploaded[0])
+    assert ".nojekyll" in github.zip_files[0]
+    assert "index.html" in github.zip_files[0]
+    assert github.watched == [43]
+    dispatch = next(
+        command for command in github.commands if command[:3] == ("gh", "workflow", "run")
+    )
+    assert f"asset_name={github.uploaded[0]}" in dispatch
+    assert not any(command[:3] == ("gh", "release", "create") for command in github.commands)
 
 
-def result_territory_share(corpus: Path, name: str) -> float:
-    circle = json.loads((corpus / name).read_text(encoding="utf-8"))["result"]["circle"]
-    share = circle["territory_share"]
-    assert 0.0 <= share <= 1.0
-    return share
-
-
-def test_header_background_crops_to_plate_carree_plot_without_white_margins(
-    tmp_path: Path,
+def test_rendered_results_keep_existing_json_key_order_when_values_match(
+    layout: tuple[Path, Path],
 ) -> None:
-    source = tmp_path / "world.png"
-    target = tmp_path / "header-background.png"
-    image = Image.new("RGB", (120, 80), "white")
-    image.paste(render_map_module.OCEAN, (10, 10, 110, 35))
-    image.paste((100, 190, 180), (10, 35, 110, 60))
-    image.save(source)
+    results, site = layout
+    previous = (
+        json.dumps(
+            {
+                "document": "most-populous",
+                "render_metadata": {"Description": "same", "Title": "same"},
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    generated = (
+        json.dumps(
+            {
+                "document": "most-populous",
+                "render_metadata": {"Title": "same", "Description": "same"},
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+    (results / "world.json").write_text(previous, encoding="utf-8")
+    (site / "world.json").write_text(generated, encoding="utf-8")
 
-    write_header_background([Drawn(source, source)], tmp_path)
+    pg.persist_rendered_results(site)
 
-    with Image.open(target) as cropped:
-        assert cropped.size == (100, 49)
-        assert cropped.getpixel((0, 0)) == (223, 255, 253)
-        assert cropped.getpixel((50, 48)) == (100, 190, 180)
+    assert (results / "world.json").read_text(encoding="utf-8") == previous
 
 
-def assert_built_site(output: Path) -> None:
-    page = (output / "index.html").read_text(encoding="utf-8")
-    assert 'src="./assets/' in page
-    assert 'href="./assets/' in page
-    assert "cdn.jsdelivr.net" not in page
-    assert any((output / "assets").iterdir())
-    assert (output / "gallery-data.json").is_file()
-    with Image.open(output / "header-background.png") as header_background:
+def test_publish_reuses_one_cache_across_temporary_build_workspaces(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del layout
+    github = FakeGitHub()
+    seen: list[tuple[Path, bool, Path | None]] = []
+    monkeypatch.setattr(pg, "run", github)
+    monkeypatch.setattr(pg, "build_gallery", successful_build(seen))
+    monkeypatch.setattr(time, "sleep", no_sleep)
+
+    pg.publish()
+    pg.publish()
+
+    build_count = 2
+    assert len(seen) == build_count
+    assert seen[0][0].parent != seen[1][0].parent
+    assert seen[0][2] == seen[1][2] == pg.BUILD / ".gallery-cache"
+
+
+@pytest.mark.parametrize("kind", ["country-sweep", "country-smallest"])
+def test_persist_keeps_existing_country_bytes_when_only_stats_differ(
+    layout: tuple[Path, Path], tmp_path: Path, kind: str
+) -> None:
+    results, _ = layout
+    name = f"{kind}.json"
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    old: dict[str, object]
+    new: dict[str, object]
+    if kind == "country-sweep":
+        old = {
+            "document": kind,
+            "result": {
+                "countries": [
+                    {"records": [{"circle": {"answer": 1, "stats": {"radii_evaluated": 2}}}]}
+                ]
+            },
+        }
+        new = {
+            "document": kind,
+            "result": {"countries": [{"records": [{"circle": {"answer": 1}}]}]},
+        }
+    else:
+        old = {
+            "document": kind,
+            "result": {"circle": {"answer": 1, "stats": {"radii_evaluated": 2}}},
+        }
+        new = {"document": kind, "result": {"circle": {"answer": 1}}}
+    write_json(results / name, old)
+    write_json(corpus / name, new)
+    previous = (results / name).read_bytes()
+
+    pg.persist_country_results(corpus)
+
+    assert (results / name).read_bytes() == previous
+
+
+def test_publish_keeps_existing_render_metadata_when_country_answer_is_unchanged(
+    layout: tuple[Path, Path], tmp_path: Path
+) -> None:
+    results, site = layout
+    name = "country.json"
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    original: dict[str, object] = {
+        "document": "country-smallest",
+        "result": {"circle": {"answer": 1}},
+        "render_metadata": {"Description": "same", "Title": "same"},
+    }
+    refreshed: dict[str, object] = {
+        "document": "country-smallest",
+        "result": {"circle": {"answer": 1}},
+    }
+    rendered: dict[str, object] = {
+        **refreshed,
+        "render_metadata": {"Title": "same", "Description": "same"},
+    }
+    write_json(results / name, original)
+    write_json(corpus / name, refreshed)
+    write_json(site / name, rendered)
+    previous = (results / name).read_bytes()
+
+    pg.persist_country_results(corpus)
+    pg.persist_rendered_results(site)
+
+    assert (results / name).read_bytes() == previous
+
+
+def test_persist_still_updates_country_answers_when_answer_data_changes(
+    layout: tuple[Path, Path], tmp_path: Path
+) -> None:
+    results, _ = layout
+    name = "country.json"
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    expected_answer = 2
+    write_json(
+        results / name, {"document": "country-smallest", "result": {"circle": {"answer": 1}}}
+    )
+    write_json(
+        corpus / name,
+        {"document": "country-smallest", "result": {"circle": {"answer": expected_answer}}},
+    )
+
+    pg.persist_country_results(corpus)
+
+    assert (
+        json.loads((results / name).read_text(encoding="utf-8"))["result"]["circle"]["answer"]
+        == expected_answer
+    )
+
+
+def test_failed_render_preserves_existing_site_and_result_documents(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    results, site = layout
+    old_results = {path.name: path.read_bytes() for path in results.iterdir()}
+    old_site = (site / "index.html").read_bytes()
+    github = FakeGitHub()
+
+    def fail_build(
+        request: GalleryBuildRequest,
+        _collaborators: object,
+    ) -> None:
+        corpus = request.corpus
+        output = request.output
+        write_json(corpus / "country-sweep-new.json", country_result("country-sweep"))
+        output.mkdir()
+        raise ValueError("render failed")  # noqa: EM101, TRY003
+
+    monkeypatch.setattr(pg, "run", github)
+    monkeypatch.setattr(pg, "build_gallery", fail_build)
+
+    with pytest.raises(pg.PublishGalleryError, match="gallery build failed: render failed"):
+        pg.publish()
+
+    assert {path.name: path.read_bytes() for path in results.iterdir()} == old_results
+    assert (site / "index.html").read_bytes() == old_site
+    assert not any(command[:2] == ("gh", "release") for command in github.commands)
+
+
+def test_publish_creates_the_single_draft_handoff_release(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del layout
+    github = FakeGitHub(runs=[(5, "https://github.test/runs/5")])
+    monkeypatch.setattr(pg, "run", github)
+    monkeypatch.setattr(pg, "build_gallery", successful_build())
+    monkeypatch.setattr(time, "sleep", no_sleep)
+
+    pg.publish()
+
+    assert ("gh", "auth", "status", "--hostname", "github.com") in github.commands
+    creates = [command for command in github.commands if command[:3] == ("gh", "release", "create")]
+    assert len(creates) == 1
+    assert "--draft" in creates[0]
+    assert github.releases[0]["tagName"] == pg.RELEASE_TAG
+
+
+def test_authentication_failure_is_actionable_before_build(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del layout
+    github = FakeGitHub(fail="auth")
+    monkeypatch.setattr(pg, "run", github)
+
+    with pytest.raises(pg.PublishGalleryError, match="provide GH_TOKEN"):
+        pg.publish()
+
+    assert not any(command[:2] == ("gh", "release") for command in github.commands)
+
+
+@pytest.mark.parametrize("failure", ["upload", "dispatch", "watch"])
+def test_remote_failures_keep_existing_release_assets(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    del layout
+    github = FakeGitHub(
+        releases=[{"tagName": pg.RELEASE_TAG, "isDraft": True, "assets": ["previous.zip"]}],
+        runs=[(10, "https://github.test/runs/10")],
+        fail=failure,
+    )
+    monkeypatch.setattr(pg, "run", github)
+    monkeypatch.setattr(pg, "build_gallery", successful_build())
+    monkeypatch.setattr(time, "sleep", no_sleep)
+
+    with pytest.raises(pg.PublishGalleryError) as error:
+        pg.publish()
+
+    release = github.releases[0]
+    assets = cast(list[str], release["assets"])
+    assert "previous.zip" in assets
+    if failure == "upload":
+        assert assets == ["previous.zip"]
+        saved = list((pg.BUILD / "gallery-retry").glob("gallery-*.zip"))
+        assert len(saved) == 1
+        assert f"repo-tools gallery retry {saved[0].name}" in str(error.value)
+        with zipfile.ZipFile(saved[0]) as archive:
+            assert "index.html" in archive.namelist()
+    else:
+        assert len(assets) == 2  # noqa: PLR2004
+        assert github.uploaded[0] in assets
+    if failure == "watch":
         assert (
-            abs(header_background.width - HEADER_ASPECT_RATIO * header_background.height)
-            <= HEADER_ASPECT_RATIO
+            f"gh workflow run {pg.WORKFLOW} --ref {pg.WORKFLOW_REF} "
+            f"--field asset_name={github.uploaded[0]}" in str(error.value)
         )
+    assert not any(command[:3] == ("gh", "release", "delete-asset") for command in github.commands)
 
 
-def image_aspect_ratio(path: Path) -> float:
-    with Image.open(path) as image:
-        return image.width / image.height
-
-
-def assert_country_metadata_mirrors_json(output: Path, result_name: str) -> None:
-    document_payload = json.loads((output / result_name).read_text(encoding="utf-8"))
-    with Image.open(output / result_name.replace(".json", ".png")) as image:
-        metadata = image.info
-    xmp = str(metadata["XML:com.adobe.xmp"])
-    for name, value in (
-        ("countryName", "Alpha"),
-        ("countryCode", "AA"),
-        ("nearestSettlement", "Fixture Place"),
-        ("nearestSettlementCountry", "Fixture Country"),
-    ):
-        assert f'pc:{name}="{value}"' in xmp
-    assert "Title" in metadata
-    assert "Copyright" in metadata
-    assert "Title" in document_payload["render_metadata"]
-    assert "Copyright" in document_payload["render_metadata"]
-    properties = document_payload["render_metadata"]["XML:com.adobe.xmp"]
-    assert properties["countryCode"] == "AA"
-    assert properties["nearestSettlement"] == "Fixture Place"
-    assert properties["photoshop:Country"] == "Alpha"
-    assert properties["dc:creator"] == ["Andrii Melnyk"]
-    assert properties["Iptc4xmpCore:CreatorContactInfo"]["Iptc4xmpCore:CiUrlWork"] == (
-        "https://github.com/turboBasic/PopCircles"
-    )
-    assert properties["Iptc4xmpExt:LocationShown"][0]["exif:GPSLatitude"]
-    assert properties["Iptc4xmpExt:LocationShown"][0]["exif:GPSLatitude"] == "25,0N"
-    assert properties["Iptc4xmpExt:LocationShown"][0]["exif:GPSLongitude"] == "79,0E"
-    assert properties["Iptc4xmpExt:LocationShown"][0]["Iptc4xmpExt:City"] == "Fixture Place"
-    assert properties["dc:rights"] == "© Andrii Melnyk, 2026"
-    assert properties["photoshop:Credit"].startswith("© Andrii Melnyk, 2026,")
-    assert metadata["Title"] == properties["dc:title"]
-    assert metadata["Description"] == properties["dc:description"]
-    assert metadata["Copyright"] == properties["fullAttribution"]
-
-
-def registry_without_country_boundaries() -> Registry:
-    registry = load()
-    return registry.model_copy(
-        update={
-            "datasets": {
-                key: dataset
-                for key, dataset in registry.datasets.items()
-                if key != country_boundary_dataset_key()
-            }
-        }
-    )
-
-
-def registry_with_synthetic_map_inputs(root: Path) -> Registry:
-    registry = registry_without_country_boundaries()
-    datasets = dict(registry.datasets)
-    terrain_key = "etopo-2022-60s"
-    terrain = datasets[terrain_key]
-    assert isinstance(terrain, TerrainRaster)
-    terrain_path = root / terrain.path
-    terrain_path.parent.mkdir(parents=True, exist_ok=True)
-    values = np.full((80, 80), 500, dtype=np.float32)
-    with rasterio.open(
-        terrain_path,
-        "w",
-        driver="GTiff",
-        width=80,
-        height=80,
-        count=1,
-        dtype="float32",
-        crs="EPSG:4326",
-        transform=from_origin(78, 27, 0.05, 0.05),
-        nodata=-9999.0,
-    ) as output:
-        output.write(values, 1)
-    datasets[terrain_key] = terrain.model_copy(
-        update={
-            "width": 80,
-            "height": 80,
-            "epsg": 4326,
-            "x_origin": 78.0,
-            "y_origin": 27.0,
-            "x_step": 0.05,
-            "y_step": -0.05,
-            "nodata": -9999.0,
-        }
-    )
-    for key in (
-        "natural-earth-10m-lakes-v5.0.0",
-        "natural-earth-10m-rivers-lake-centerlines-v5.0.0",
-        "natural-earth-10m-roads-v5.0.0",
-    ):
-        dataset = datasets[key]
-        assert isinstance(dataset, MapContextVector)
-        path = root / dataset.path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"type": "FeatureCollection", "features": []}))
-    places = datasets["populated-places-1to10m"]
-    assert isinstance(places, SettlementVector)
-    place_path = root / places.path
-    place_path.parent.mkdir(parents=True, exist_ok=True)
-    place_path.write_text(json.dumps({"type": "FeatureCollection", "features": []}))
-    return registry.model_copy(update={"datasets": datasets})
-
-
-def test_a_renderable_document_is_drawn_and_an_unrenderable_one_is_named(
+def test_upload_retries_transient_failures_with_bounded_backoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    use_coastline_fixture(tmp_path, monkeypatch)
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    written(corpus, "drawable.json", document("most-populous"))
-    written(corpus, "not-drawable.json", document("sweep"))
-    drawn, skipped = build(corpus, tmp_path / "gallery", country_cli([], [])[0])
+    asset = tmp_path / pg.new_asset_name()
+    asset.write_bytes(b"gallery ZIP")
+    attempts = 0
+    delays: list[int] = []
 
-    assert [one.figure.name for one in drawn] == ["drawable.png"]
-    assert drawn[0].figure.read_bytes().startswith(PNG_MAGIC)
-    assert [(one.document.name, one.kind) for one in skipped] == [
-        ("country-sweep-fixture-10-half.json", "country-sweep"),
-        ("not-drawable.json", "sweep"),
+    def upload(*args: str) -> str:
+        del args
+        nonlocal attempts
+        attempts += 1
+        if attempts < pg.UPLOAD_ATTEMPTS:
+            message = "gh release failed: HTTP 408: upload timed out"
+            raise pg.PublishGalleryError(message)
+        return ""
+
+    def no_remote_asset(_asset: Path) -> bool | None:
+        return None
+
+    monkeypatch.setattr(pg, "checked", upload)
+    monkeypatch.setattr(pg, "uploaded_asset_matches", no_remote_asset)
+    monkeypatch.setattr(time, "sleep", delays.append)
+
+    pg.upload_asset(asset)
+
+    assert attempts == pg.UPLOAD_ATTEMPTS
+    assert delays == [5, 15]
+
+
+def test_asset_names_are_unique() -> None:
+    assert pg.new_asset_name() != pg.new_asset_name()
+
+
+@pytest.mark.parametrize("entry", ["../outside.txt", "/outside.txt", "folder/../../outside.txt"])
+def test_stage_rejects_unsafe_paths_before_writing_site(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path, entry: str
+) -> None:
+    _, site = layout
+    archive_path = tmp_path / "unsafe.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("index.html", "new")
+        archive.writestr(entry, "escape")
+    asset_name = pg.new_asset_name()
+    github = StageGitHub(asset_name, archive_path)
+    monkeypatch.setattr(pg, "run", github)
+    old_site = (site / "index.html").read_bytes()
+
+    with pytest.raises(pg.PublishGalleryError, match="unsafe ZIP entry"):
+        pg.stage(asset_name)
+
+    assert (site / "index.html").read_bytes() == old_site
+    assert not (tmp_path / "outside.txt").exists()
+
+
+def test_stage_rejects_symlink_entries(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    del layout
+    archive_path = tmp_path / "symlink.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("index.html", "new")
+        entry = zipfile.ZipInfo("link")
+        entry.external_attr = (stat.S_IFLNK | 0o777) << 16
+        archive.writestr(entry, "outside")
+    asset_name = pg.new_asset_name()
+    monkeypatch.setattr(pg, "run", StageGitHub(asset_name, archive_path))
+
+    with pytest.raises(pg.PublishGalleryError, match="unsafe ZIP entry"):
+        pg.stage(asset_name)
+
+
+def test_stage_requires_exact_asset_from_draft_release(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    del layout
+    asset_name = pg.new_asset_name()
+    archive_path = tmp_path / "site.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("index.html", "new")
+    github = StageGitHub(asset_name, archive_path, assets=[asset_name, asset_name])
+    monkeypatch.setattr(pg, "run", github)
+
+    with pytest.raises(pg.PublishGalleryError, match="expected one"):
+        pg.stage(asset_name)
+
+    assert not any(command[:3] == ("gh", "release", "download") for command in github.commands)
+
+
+def test_stage_rejects_wrong_asset_and_archive_without_root_index(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    del layout
+    asset_name = pg.new_asset_name()
+    archive_path = tmp_path / "site.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("nested/index.html", "new")
+    github = StageGitHub(asset_name, archive_path, assets=["other.zip"])
+    monkeypatch.setattr(pg, "run", github)
+    with pytest.raises(pg.PublishGalleryError, match="expected one"):
+        pg.stage(asset_name)
+
+    github.assets = [asset_name]
+    with pytest.raises(pg.PublishGalleryError, match=r"root index\.html"):
+        pg.stage(asset_name)
+
+
+def test_cleanup_removes_only_superseded_zip_assets(
+    layout: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    del layout
+    selected = "gallery-20261110T120001000000Z-" + "a" * 32 + ".zip"
+    older = "gallery-20261110T120000999999Z-" + "b" * 32 + ".zip"
+    newer = "gallery-20261110T120002000000Z-" + "c" * 32 + ".zip"
+    github = StageGitHub(
+        selected, tmp_path / "unused.zip", assets=[selected, older, newer, "notes.zip"]
+    )
+    monkeypatch.setattr(pg, "run", github)
+
+    pg.cleanup(selected)
+
+    deletes = [
+        command for command in github.commands if command[:3] == ("gh", "release", "delete-asset")
     ]
-    assert_built_site(tmp_path / "gallery")
-    data = json.loads((tmp_path / "gallery" / "gallery-data.json").read_text(encoding="utf-8"))
-    assert data["world"] == [
-        {
-            "map": "drawable.png",
-            "document": "drawable.json",
-            "country_id": None,
-            "alt": "drawable",
-            "aspect_ratio": 11 / 6,
-            "caption": {
-                "radius_km": WORLD_RADIUS_KM,
-                "share": WORLD_SHARE,
-                "population": WORLD_POPULATION,
-                "centre_lat": 25.125,
-                "centre_lon": 79.708,
-                "territory_share": 0.0,
-                "territory_name": "Earth\u2019s land area",
-                "settlement": None,
-            },
-        },
-    ]
-    assert "not-drawable.json" not in json.dumps(data)
-    with Image.open(drawn[0].figure) as image:
-        metadata = image.info
-    copied_document = json.loads(
-        (tmp_path / "gallery" / "drawable.json").read_text(encoding="utf-8")
-    )
-    assert metadata["Title"].endswith("Circle covers 0% of Earth\u2019s land area")
-    assert "Title" in metadata
-    assert "Copyright" in metadata
-    assert "© Andrii Melnyk, 2026" in metadata["Copyright"]
-    assert "Population data:" in metadata["Copyright"]
-    assert metadata["Description"] == (
-        f"Answered from population dataset {DATASET} at decimation k=10"
-    )
-    assert 'pc:population="1254363867.93"' in metadata["XML:com.adobe.xmp"]
-    expected_result = document("most-populous")["result"]
-    expected_result["territory_share"] = 0.0
-    assert copied_document["result"] == expected_result
-    assert copied_document["render_metadata"]["Title"] == metadata["Title"]
-    assert copied_document["render_metadata"]["Description"] == metadata["Description"]
-    assert copied_document["render_metadata"]["Copyright"] == metadata["Copyright"]
-    assert copied_document["render_metadata"]["XML:com.adobe.xmp"]["population"] == WORLD_POPULATION
-    assert "Coastline data:" in metadata["Copyright"]
-    assert metadata["Copyright"].count(COASTLINE_CREDIT) == 1
+    assert deletes == [("gh", "release", "delete-asset", pg.RELEASE_TAG, older, "--yes")]
 
 
-def test_gallery_enrichment_keeps_original_documents_on_success_and_render_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_coastline_fixture(tmp_path, monkeypatch)
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    for name in ("first.json", "second.json"):
-        written(corpus, name, document("most-populous"))
-    original_documents = {path.name: path.read_bytes() for path in corpus.glob("*.json")}
-    successful_output = tmp_path / "successful-gallery"
-    build(corpus, successful_output, country_cli([], [])[0])
-    assert {name: (corpus / name).read_bytes() for name in original_documents} == original_documents
-    successful_copy = json.loads((successful_output / "first.json").read_text(encoding="utf-8"))
-    assert successful_copy["result"]["territory_share"] == 0.0
+def test_pages_workflow_only_stages_the_requested_asset_and_cleans_after_deploy() -> None:
+    workflow_path = Path(__file__).resolve().parents[2] / ".github/workflows/gallery.yml"
+    workflow = workflow_path.read_text(encoding="utf-8")
+    triggers = workflow.split("\npermissions:", 1)[0]
 
-
-def test_gallery_closes_figure_when_saving_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_coastline_fixture(tmp_path, monkeypatch)
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    written(corpus, "world.json", document("most-populous"))
-    output = tmp_path / "gallery"
-    output.mkdir()
-    (output / "existing.txt").write_text("keep", encoding="utf-8")
-    figure = render_map_module.render(
-        circle_of(document("most-populous")), "plate-carree", coastline=None
-    )
-
-    def fail_savefig(*_args: object, **_kwargs: object) -> None:
-        message = "save failed"
-        raise PermissionError(message)
-
-    def skip_frontend(_output: Path) -> None:
-        return
-
-    monkeypatch.setattr(gallery_output, "build_frontend", skip_frontend)
-    monkeypatch.setattr(rendering_module, "render", Mock(return_value=figure))
-    monkeypatch.setattr(figure, "savefig", fail_savefig)
-
-    with pytest.raises(PermissionError, match="save failed"):
-        build(corpus, output, country_cli([], [])[0])
-
-    assert figure.number not in plt.get_fignums()
-    assert not (output / "index.html").exists()
-    assert not (output / "gallery-data.json").exists()
-    assert (output / "existing.txt").read_text(encoding="utf-8") == "keep"
-
-
-def test_a_warm_build_reuses_unchanged_map_bytes_without_rendering(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    use_coastline_fixture(tmp_path, monkeypatch)
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    written(corpus, "world.json", document("most-populous"))
-    output = tmp_path / "build" / "gallery"
-    countries = [configured_country("AA", "Alpha")]
-    swept = [swept_country("AA", "Alpha")]
-    monkeypatch.setattr(composition, "load_map_boundaries", fixture_boundaries)
-    render = Mock(wraps=render_map_module.render)
-    monkeypatch.setattr(rendering_module, "render", render)
-    invoke = country_cli(countries, swept)[0]
-    first, _ = build(corpus, output, invoke)
-    original_bytes = {one.figure.name: one.figure.read_bytes() for one in first}
-    expected_maps = 2
-    assert len(original_bytes) == expected_maps
-    assert f"0 reused, {expected_maps} rendered" in capsys.readouterr().err
-
-    country_path = corpus / "country-fixture-10-AA-half.json"
-    country_payload = json.loads(country_path.read_text(encoding="utf-8"))
-    country_payload["result"]["circle"]["stats"] = {"radii_evaluated": 5}
-    country_path.write_text(json.dumps(country_payload, indent=2), encoding="utf-8")
-    sweep_path = corpus / "country-sweep-fixture-10-half.json"
-    sweep_payload = json.loads(sweep_path.read_text(encoding="utf-8"))
-    sweep_payload["result"]["countries"][0]["records"][0]["circle"]["stats"] = {
-        "radii_evaluated": 5
-    }
-    sweep_path.write_text(json.dumps(sweep_payload, indent=2), encoding="utf-8")
-    saved_results = {path.name: path.read_bytes() for path in (country_path, sweep_path)}
-
-    render.reset_mock()
-    second, _ = build(corpus, output, country_cli(countries, swept)[0])
-
-    render.assert_not_called()
-    assert {one.figure.name: one.figure.read_bytes() for one in second} == original_bytes
-    assert {path.name: path.read_bytes() for path in (country_path, sweep_path)} == saved_results
-    diagnostics = capsys.readouterr().err
-    assert "sweep work avoided for 1 countries" in diagnostics
-    assert "2 reused, 0 rendered" in diagnostics
-
-    cache_image = output.parent / ".gallery-cache" / "world" / "map.png"
-    cache_image.write_bytes(b"corrupt cache")
-    third, _ = build(corpus, output, country_cli(countries, swept)[0])
-
-    render.assert_called_once()
-    assert {one.figure.name: one.figure.read_bytes() for one in third} == original_bytes
-
-
-def test_changed_registered_pixel_source_misses_gallery_cache(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    written(corpus, "world.json", document("most-populous"))
-    output = tmp_path / "gallery"
-    cache = tmp_path / "cache"
-    registry = load()
-    context = rendering_module.MapRenderContext(
-        registry,
-        box(-20, -10, 20, 10),
-        "fixture",
-        output,
-        cache,
-        rendering_module.render_context_digest(),
-        data_root=tmp_path,
-    )
-    sources = fixture_registered_map_sources(registry, None)
-    terrain_path = sources.terrain.file(tmp_path)
-    terrain_path.parent.mkdir(parents=True, exist_ok=True)
-    terrain_path.write_bytes(b"first registered terrain")
-    render = Mock(wraps=render_map_module.render)
-    monkeypatch.setattr(rendering_module, "render", render)
-
-    def transparent_at_root(
-        _dataset: TerrainRaster | Sequence[TerrainRaster],
-        view: Frame,
-        *,
-        root: Path = REPO_ROOT,
-        include_below_sea_level: bool = False,
-    ) -> tuple[np.ndarray, tuple[float, float, float, float]]:
-        assert root == tmp_path
-        _ = include_below_sea_level
-        return np.zeros((2, 2, 4), dtype=np.uint8), view.horizon.bounds
-
-    monkeypatch.setattr(render_map_module, "prepare_terrain", transparent_at_root)
-
-    def prepare_context(
-        _output: Path, _cache_directory: Path | None
-    ) -> rendering_module.MapRenderContext:
-        return context
-
-    def skip_frontend(_output: Path) -> None:
-        return
-
-    def configured_collaborators() -> GalleryBuildCollaborators[rendering_module.MapRenderContext]:
-        return replace(
-            composition.gallery_build_collaborators(country_cli([], [])[0]),
-            prepare_render_context=prepare_context,
-            build_frontend=skip_frontend,
-        )
-
-    first, _ = build_workflow(
-        GalleryBuildRequest(corpus, output, cache_directory=cache),
-        configured_collaborators(),
-    )
-    render.reset_mock()
-    second, _ = build_workflow(
-        GalleryBuildRequest(corpus, output, cache_directory=cache),
-        configured_collaborators(),
-    )
-
-    render.assert_not_called()
-    assert second[0].figure.read_bytes() == first[0].figure.read_bytes()
-
-    terrain_path.write_bytes(b"changed registered terrain")
-    third, _ = build_workflow(
-        GalleryBuildRequest(corpus, output, cache_directory=cache),
-        configured_collaborators(),
-    )
-
-    render.assert_called_once()
-    assert third[0].figure.read_bytes() == first[0].figure.read_bytes()
-
-
-def test_map_text_rendering_change_misses_the_gallery_map_cache(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_coastline_fixture(tmp_path, monkeypatch)
-    config_root = tmp_path / "config-root"
-    config_path = config_root / "data" / "presentation.toml"
-    config_path.parent.mkdir(parents=True)
-    settings = PRESENTATION_CONFIG.read_text(encoding="utf-8")
-    config_path.write_text(
-        settings.replace("render_title = true", "render_title = false").replace(
-            "render_description = true", "render_description = false"
+    assert "run-name: Gallery ${{ inputs.asset_name }}" in triggers
+    assert "\non:\n  workflow_dispatch:\n    inputs:\n      asset_name:" in triggers
+    assert "cancel-in-progress: false" in workflow
+    assert not any(f"\n  {event}:" in triggers for event in ("push", "pull_request", "schedule"))
+    assert re.search(
+        (
+            r"name: Cache UV packages\n\s+uses: actions/cache@[^\n]+\n\s+with:\n"
+            r"\s+path: ~/.cache/uv\n\s+key: uv-"
         ),
-        encoding="utf-8",
+        workflow,
     )
-    monkeypatch.setattr(presentation_config_module, "_PRESENTATION_CONFIG", config_path)
-    monkeypatch.setattr(rendering_module, "_RENDER_INPUTS", (config_path,))
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    written(corpus, "world.json", document("most-populous"))
-    output = tmp_path / "build" / "gallery"
-    render = Mock(wraps=render_map_module.render)
-    monkeypatch.setattr(rendering_module, "render", render)
-    invoke = country_cli([], [])[0]
-
-    first, _ = build(corpus, output, invoke)
-    first_bytes = first[0].figure.read_bytes()
-    render.reset_mock()
-    second, _ = build(corpus, output, country_cli([], [])[0])
-    render.assert_not_called()
-    assert second[0].figure.read_bytes() == first_bytes
-
-    config_path.write_text(
-        settings.replace("render_description = true", "render_description = false"),
-        encoding="utf-8",
+    assert 'run: mise run gallery:stage -- "$ASSET_NAME"' in workflow
+    assert "ASSET_NAME: ${{ inputs.asset_name }}" in workflow
+    assert "  stage:\n" in workflow
+    assert re.search(r"  stage:\n(?:.*\n)*?    permissions:\n      contents: write", workflow)
+    assert "  deploy:\n    needs: stage\n" in workflow
+    assert "name=github-pages-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" in workflow
+    assert re.search(
+        r"uses: actions/upload-pages-artifact@[^\n]+\n\s+with:\n"
+        r"\s+name: \$\{\{ steps.artifact.outputs.name \}\}\n\s+path: build/gallery",
+        workflow,
     )
-    third, _ = build(corpus, output, country_cli([], [])[0])
-
-    render.assert_called_once()
-    assert third[0].figure.read_bytes() != first_bytes
-    with Image.open(third[0].figure) as image:
-        assert "Title" in image.info
-        assert "Description" in image.info
-        assert "Copyright" in image.info
-
-
-def test_gallery_data_uses_only_the_current_maps(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_coastline_fixture(tmp_path, monkeypatch)
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    written(corpus, "old.json", document("most-populous"))
-    written(corpus, "current.json", document("most-populous", territory_share=0.375))
-    output = tmp_path / "gallery"
-    invoke = country_cli([], [])[0]
-
-    build(corpus, output, invoke)
-    (output / "assets" / "stale.js").write_text("stale", encoding="utf-8")
-    (corpus / "old.json").unlink()
-
-    build(corpus, output, country_cli([], [])[0])
-
-    assert_built_site(output)
-    assert not (output / "assets" / "stale.js").exists()
-    assert (output / "current.png").is_file()
-    assert (output / "current.json").is_file()
-    data = json.loads((output / "gallery-data.json").read_text(encoding="utf-8"))
-    assert data["world"] == [
-        {
-            "map": "current.png",
-            "document": "current.json",
-            "country_id": None,
-            "alt": "current",
-            "aspect_ratio": 11 / 6,
-            "caption": {
-                "radius_km": WORLD_RADIUS_KM,
-                "share": WORLD_SHARE,
-                "population": WORLD_POPULATION,
-                "centre_lat": 25.125,
-                "centre_lon": 79.708,
-                "settlement": None,
-                "territory_share": 0.0,
-                "territory_name": "Earth\u2019s land area",
-            },
-        },
-    ]
-    assert "old.png" not in json.dumps(data)
-
-
-def test_serial_and_concurrent_gallery_maps_are_identical(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    use_coastline_fixture(tmp_path, monkeypatch)
-
-    def skip_frontend(_output: Path) -> None:
-        return
-
-    monkeypatch.setattr(gallery_output, "build_frontend", skip_frontend)
-    payload = document("most-populous")
-    sources = [
-        (tmp_path / "alpha.json", payload),
-        (tmp_path / "beta.json", payload),
-    ]
-    registry = registry_with_synthetic_map_inputs(tmp_path)
-    coastline, attribution = registered_coastline(registry)
-    serial_output = tmp_path / "serial"
-    concurrent_output = tmp_path / "concurrent"
-    serial_output.mkdir()
-    concurrent_output.mkdir()
-    serial_context = rendering_module.MapRenderContext(
-        registry, coastline, attribution, serial_output, None, "fixture", data_root=tmp_path
+    assert "artifact_name: ${{ needs.stage.outputs.artifact_name }}" in workflow
+    assert workflow.index("actions/upload-pages-artifact@") < workflow.index(
+        "actions/deploy-pages@"
     )
-    concurrent_context = rendering_module.MapRenderContext(
-        registry, coastline, attribution, concurrent_output, None, "fixture", data_root=tmp_path
+    assert workflow.index("actions/deploy-pages@") < workflow.index(
+        "name: Clean superseded gallery assets"
+    )
+    assert 'run: mise run gallery:cleanup -- "$ASSET_NAME"' in workflow
+    assert not any(
+        forbidden in workflow
+        for forbidden in ("country sweep", "visualizer gallery", "mise run gallery --")
     )
 
-    def no_boundaries(_answer: Answer, _registry: Registry) -> dict[str, BaseGeometry]:
-        return {}
 
-    monkeypatch.setattr(composition, "load_map_boundaries", no_boundaries)
-    monkeypatch.setattr(rendering_module, "load_map_boundaries", no_boundaries)
-    monkeypatch.setattr(
-        source_selection_module,
-        "registered_map_sources",
-        real_registered_map_sources,
-    )
-    monkeypatch.setattr(map_layers_module, "load_map_layers", real_load_map_layers)
-    monkeypatch.setattr(render_map_module, "prepare_terrain", terrain_module.prepare_terrain)
+@dataclass
+class StageGitHub:
+    selected: str
+    archive: Path
+    assets: list[str] | None = None
+    commands: list[tuple[str, ...]] = field(default_factory=lambda: cast(list[tuple[str, ...]], []))
 
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    serial_corpus = corpus / "serial"
-    serial_corpus.mkdir()
-    for source, payload in sources:
-        written(serial_corpus, source.name, payload)
-    invoke = country_cli([], [])[0]
-    serial_collaborators = composition.gallery_build_collaborators(invoke)
-
-    def prepare_serial(
-        _output: Path, _cache_directory: Path | None
-    ) -> rendering_module.MapRenderContext:
-        return serial_context
-
-    serial_collaborators = replace(serial_collaborators, prepare_render_context=prepare_serial)
-    serial, _ = build_workflow(
-        GalleryBuildRequest(serial_corpus, serial_output), serial_collaborators
-    )
-
-    def two_workers(count: int) -> int:
-        return min(2, count)
-
-    monkeypatch.setattr(rendering_module, "_render_worker_count", two_workers)
-    concurrent_corpus = corpus / "concurrent"
-    concurrent_corpus.mkdir()
-    for source, payload in sources:
-        written(concurrent_corpus, source.name, payload)
-    concurrent_collaborators = composition.gallery_build_collaborators(country_cli([], [])[0])
-
-    def prepare_concurrent(
-        _output: Path, _cache_directory: Path | None
-    ) -> rendering_module.MapRenderContext:
-        return concurrent_context
-
-    concurrent_collaborators = replace(
-        concurrent_collaborators, prepare_render_context=prepare_concurrent
-    )
-    concurrent, _ = build_workflow(
-        GalleryBuildRequest(concurrent_corpus, concurrent_output),
-        concurrent_collaborators,
-    )
-
-    assert [item.figure.name for item in serial] == [item.figure.name for item in concurrent]
-    assert {item.figure.name: item.figure.read_bytes() for item in serial} == {
-        item.figure.name: item.figure.read_bytes() for item in concurrent
-    }
-    assert (serial_output / "gallery-data.json").read_bytes() == (
-        concurrent_output / "gallery-data.json"
-    ).read_bytes()
-    assert "maps used 2 workers and took" in capsys.readouterr().err
-
-
-def test_a_document_that_fails_to_draw_publishes_no_gallery_at_all(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_coastline_fixture(tmp_path, monkeypatch)
-    registry = registry_with_synthetic_map_inputs(tmp_path)
-    coastline, attribution = registered_coastline(registry)
-    output = tmp_path / "gallery"
-    output.mkdir()
-    context = rendering_module.MapRenderContext(
-        registry,
-        coastline,
-        attribution,
-        output,
-        None,
-        "fixture",
-        data_root=tmp_path,
-    )
-
-    def two_workers(count: int) -> int:
-        return min(2, count)
-
-    def skip_frontend(_output: Path) -> None:
-        return
-
-    monkeypatch.setattr(rendering_module, "_render_worker_count", two_workers)
-    monkeypatch.setattr(gallery_output, "build_frontend", skip_frontend)
-    # The box this pins is "fails the build rather than publishing a gallery with a hole in it", so
-    # what it asserts is the absence of the page: a collected failure would have written one.
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    written(corpus, "drawable.json", document("most-populous"))
-    written(corpus, "unregistered.json", document("most-populous", "no-such-dataset"))
-    collaborators = composition.gallery_build_collaborators(country_cli([], [])[0])
-
-    def prepare_context(
-        _output: Path, _cache_directory: Path | None
-    ) -> rendering_module.MapRenderContext:
-        return context
-
-    collaborators = replace(collaborators, prepare_render_context=prepare_context)
-    with pytest.raises(UnregisteredDatasetError) as caught:
-        build_workflow(GalleryBuildRequest(corpus, output), collaborators)
-
-    assert "unregistered.json" in " ".join(caught.value.__notes__)
-    assert not (output / "index.html").exists()
-    assert {source.name for source in corpus.glob("*.json")} == {
-        "drawable.json",
-        "unregistered.json",
-    }
-
-
-def test_the_committed_corpus_is_accounted_for_by_gallery(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Keep every committed document on the Gallery parsing and classification path; representative
-    # fixtures exercise actual map rendering without redrawing the full corpus in CI.
-    use_coastline_fixture(tmp_path, monkeypatch)
-    monkeypatch.setattr(composition, "load_map_boundaries", fixture_boundaries)
-    render = Mock(return_value=Figure())
-    monkeypatch.setattr(rendering_module, "render", render)
-    output = tmp_path / "gallery"
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    for source in CORPUS.glob("*.json"):
-        shutil.copyfile(source, corpus / source.name)
-    drawn, skipped = build(corpus, output, country_cli([], [])[0])
-
-    committed = sorted(corpus.glob("*.json"))
-    assert render.call_count == len(drawn)
-    assert len({one.document for one in drawn}) + len(skipped) == len(committed)
-    assert drawn, "the committed corpus holds no document this gallery can draw"
-    zero_population = {
-        source.name
-        for source in committed
-        if (payload := json.loads(source.read_text(encoding="utf-8"))).get("document")
-        == "country-smallest"
-        and payload["result"]["circle"]["target"]["total"] == 0
-    }
-    zero_population_ids = {
-        json.loads(source.read_text(encoding="utf-8"))["result"]["country"]["id"]
-        for source in committed
-        if source.name in zero_population
-    }
-    excluded_ids = set(presentation_config_module.load().gallery.excluded_country_ids)
-    assert zero_population_ids <= excluded_ids
-    assert not zero_population.intersection(one.document.name for one in drawn)
-    assert any(one.country_id == "DE" for one in drawn)
-    assert any(one.country_id == "CW" for one in drawn)
-    assert not any(one.country_id in excluded_ids for one in drawn)
-    for one in drawn:
-        assert one.figure.read_bytes().startswith(PNG_MAGIC)
-        assert (output / one.document.name).is_file()
-    figure_names = {one.figure.name for one in drawn}
-    assert "world-half-30arcsec.png" in figure_names
-    assert "world-most-populous-1000km-5arcmin.png" in figure_names
-    expected_orthographic_maps: set[str] = set()
-    for source in committed:
-        payload = json.loads(source.read_text(encoding="utf-8"))
-        if payload.get("document") not in {*CIRCLE_KINDS, "country-smallest"}:
-            continue
-        answer = circle_of(payload)
-        share = (
-            payload["result"]["circle"]["target"]["share"]
-            if payload["document"] == "smallest"
-            else answer.caption.share
-        )
-        if answer.country is None and share == country_sweep_module.HALF_SHARE:
-            expected_orthographic_maps.add(f"{source.stem}-orthographic.png")
-    assert expected_orthographic_maps <= figure_names
-    for one in skipped:
-        assert one.kind not in CIRCLE_KINDS
-
-
-def test_one_batched_sweep_publishes_each_country_result_and_names_missing_countries(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_coastline_fixture(tmp_path, monkeypatch)
-    countries = [
-        configured_country("AA", "Alpha"),
-        configured_country("BB", "Beta"),
-        configured_country("ZZ", "No population <yet>"),
-    ]
-    zero_population = swept_country("BB", "Beta")
-    zero_population["records"][0]["circle"]["radius_km"] = 0
-    zero_population["records"][0]["circle"]["population"] = 0
-    zero_population["records"][0]["circle"]["target"]["persons"] = 0
-    zero_population["records"][0]["circle"]["target"]["total"] = 0
-    invoke, calls = country_cli(
-        countries,
-        [
-            swept_country(
-                "AA",
-                "Alpha",
-                {
-                    "name": "Fixture Place",
-                    "country": "Fixture Country",
-                    "distance_km": 0.5,
-                    "short_form": True,
-                },
-            ),
-            zero_population,
-        ],
-        countries_without_population_cells=[{"id": "ZZ", "name": "No population <yet>"}],
-    )
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    written(corpus, "world.json", document("most-populous"))
-    output = tmp_path / "gallery"
-    zero_result_name = "country-fixture-10-BB-half.json"
-    output.mkdir()
-    (output / zero_result_name).write_text("stale", encoding="utf-8")
-    (output / zero_result_name.replace(".json", ".png")).write_bytes(b"stale")
-    monkeypatch.setattr(composition, "load_map_boundaries", fixture_boundaries)
-
-    drawn, skipped = build(corpus, output, invoke)
-
-    result_names = [
-        "country-fixture-10-AA-half.json",
-        "country-fixture-10-BB-half.json",
-    ]
-    assert len(calls) == EXPECTED_COUNTRY_CLI_CALLS
-    assert calls[0] == ["country", "list"]
-    assert calls[1].count("--country") == len(countries)
-    assert [
-        calls[1][index + 1] for index, value in enumerate(calls[1]) if value == "--country"
-    ] == [
-        "AA",
-        "BB",
-        "ZZ",
-    ]
-    assert [one.document.name for one in drawn] == [result_names[0], "world.json"]
-    assert [one.figure.name for one in drawn] == [
-        result_names[0].replace(".json", ".png"),
-        "world.png",
-    ]
-    assert [(one.document.name, one.kind) for one in skipped] == [
-        (result_names[1], "zero-population country"),
-        ("country-sweep-fixture-10-half.json", "country-sweep"),
-    ]
-    assert (corpus / "country-sweep-fixture-10-half.json").is_file()
-    for name in result_names:
-        result = json.loads((corpus / name).read_text(encoding="utf-8"))
-        assert result["document"] == "country-smallest"
-        assert result["result"]["circle"]["target"]["share"] == country_sweep_module.HALF_SHARE
-        assert (corpus / name).is_file()
-    assert (output / result_names[0]).is_file()
-    assert_country_metadata_mirrors_json(output, result_names[0])
-    assert not (output / result_names[1]).exists()
-    assert not (output / result_names[1].replace(".json", ".png")).exists()
-    assert_built_site(output)
-    assert json.loads((output / "gallery-data.json").read_text(encoding="utf-8")) == {
-        "world": [
-            {
-                "map": "world.png",
-                "document": "world.json",
-                "country_id": None,
-                "alt": "world",
-                "aspect_ratio": 11 / 6,
-                "caption": {
-                    "radius_km": WORLD_RADIUS_KM,
-                    "share": WORLD_SHARE,
-                    "population": WORLD_POPULATION,
-                    "centre_lat": 25.125,
-                    "centre_lon": 79.708,
-                    "territory_share": 0.0,
-                    "territory_name": "Earth\u2019s land area",
-                    "settlement": None,
-                },
-            },
-        ],
-        "countries": [
-            {
-                "name": "Alpha",
-                "anchor": "country-result-AA",
-                "figures": [
-                    {
-                        "map": result_names[0].replace(".json", ".png"),
-                        "document": result_names[0],
-                        "country_id": "AA",
-                        "alt": result_names[0].removesuffix(".json"),
-                        "aspect_ratio": image_aspect_ratio(
-                            output / result_names[0].replace(".json", ".png")
-                        ),
-                        "caption": {
-                            "radius_km": 100,
-                            "share": 0.5,
-                            "population": 50,
-                            "centre_lat": 25.0,
-                            "centre_lon": 79.0,
-                            "settlement": {
-                                "name": "Fixture Place",
-                                "country": "Fixture Country",
-                                "distance_km": 0.5,
-                            },
-                            "territory_share": result_territory_share(corpus, result_names[0]),
-                            "territory_name": "Alpha",
-                        },
-                    },
-                ],
-                "missing": False,
-            },
-            {
-                "name": "Beta",
-                "anchor": "country-missing-Beta",
-                "figures": [],
-                "missing": True,
-            },
-            {
-                "name": "No population <yet>",
-                "anchor": "country-missing-No%20population%20%3C" + "yet%3E",
-                "figures": [],
-                "missing": True,
-            },
-        ],
-    }
-    with Image.open(drawn[0].figure) as image:
-        assert "Title" in image.info
-        assert "Description" in image.info
-        assert "Copyright" in image.info
-        assert image.info["Title"].startswith("Alpha: 100 km circle")
-        assert "Terrain data:" in image.info["Copyright"]
-
-
-def test_a_failed_render_does_not_replace_saved_country_results(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_coastline_fixture(tmp_path, monkeypatch)
-    countries = [configured_country("AA", "Alpha")]
-    swept = [swept_country("AA", "Alpha")]
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    sweep_path = corpus / "country-sweep-fixture-10-half.json"
-    country_path = corpus / "country-fixture-10-AA-half.json"
-    written(corpus, sweep_path.name, country_sweep(swept))
-    written(corpus, country_path.name, document("country-smallest"))
-    before = {path.name: path.read_bytes() for path in (sweep_path, country_path)}
-    written(corpus, "bad.json", document("most-populous", "no-such-dataset"))
-    invoke, _calls = country_cli(countries, swept)
-
-    with pytest.raises(UnregisteredDatasetError):
-        build(corpus, tmp_path / "gallery", invoke)
-
-    assert {path.name: path.read_bytes() for path in (sweep_path, country_path)} == before
-
-
-def test_a_failed_sweep_does_not_replace_saved_country_results(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_coastline_fixture(tmp_path, monkeypatch)
-    countries = [configured_country("AA", "Alpha")]
-    swept = [swept_country("AA", "Alpha")]
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    sweep_path = corpus / "country-sweep-fixture-10-half.json"
-    country_path = corpus / "country-fixture-10-AA-half.json"
-    written(corpus, sweep_path.name, country_sweep(swept))
-    written(corpus, country_path.name, document("country-smallest"))
-    before = {path.name: path.read_bytes() for path in (sweep_path, country_path)}
-    list_invoke, calls = country_cli(countries, swept)
-
-    def fail_sweep(
-        stage: str,
-        arguments: list[str],
-        *,
-        accepted_exit_codes: tuple[int, ...] = (0,),
-    ) -> PopulationCommandResult:
-        result = list_invoke(stage, arguments, accepted_exit_codes=accepted_exit_codes)
-        if arguments[1] == "sweep":
-            message = f"{stage}: Rust CLI exited 1; see child diagnostic above"
-            raise PopulationApplicationError(message)
-        return result
-
-    with pytest.raises(PopulationApplicationError):
-        build(corpus, tmp_path / "gallery", fail_sweep, country_refresh="sweep")
-
-    assert calls[0] == ["country", "list"]
-    assert calls[1][0:2] == ["country", "sweep"]
-    assert len(calls) == EXPECTED_COUNTRY_CLI_CALLS
-    assert {path.name: path.read_bytes() for path in (sweep_path, country_path)} == before
-
-
-def test_gallery_cli_accepts_forced_country_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
-    build = Mock(return_value=([], []))
-    monkeypatch.setattr(gallery_module, "build", build)
-    runner = CliRunner()
-
-    sweep = runner.invoke(
-        cli.app,
-        [
-            "gallery",
-            "--input",
-            "results",
-            "--output",
-            "build/gallery",
-            "--refresh-country-sweep",
-        ],
-    )
-    assert sweep.exit_code == 0
-    assert build.call_args.args[0].country_refresh == "sweep"
-
-    coverage = runner.invoke(
-        cli.app,
-        [
-            "gallery",
-            "--input",
-            "results",
-            "--output",
-            "build/gallery",
-            "--refresh-country-coverage",
-        ],
-    )
-    assert coverage.exit_code == 0
-    assert build.call_args.args[0].country_refresh == "coverage"
-
-    invalid = runner.invoke(
-        cli.app,
-        [
-            "gallery",
-            "--input",
-            "results",
-            "--output",
-            "build/gallery",
-            "--refresh-country-sweep",
-            "--refresh-country-coverage",
-        ],
-    )
-    assert invalid.exit_code == CLI_ERROR_EXIT
-    assert build.call_count == REFRESH_OPTION_COUNT
-
-
-def test_a_failed_country_command_leaves_no_gallery_index(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_coastline_fixture(tmp_path, monkeypatch)
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    output = tmp_path / "gallery"
-    output.mkdir()
-    (output / "index.html").write_text("stale", encoding="utf-8")
-
-    def fail(
-        stage: str,
-        arguments: list[str],
-        *,
-        accepted_exit_codes: tuple[int, ...] = (0,),
-    ) -> subprocess.CompletedProcess[bytes]:
-        result = subprocess.CompletedProcess(arguments, 1, stdout=b"", stderr=b"failed")
-        if result.returncode not in accepted_exit_codes:
-            message = f"{stage}: Rust CLI exited {result.returncode}; see child diagnostic above"
-            raise PopulationApplicationError(message)
-        return result
-
-    with pytest.raises(PopulationApplicationError):
-        build(corpus, output, fail)
-
-    assert not (output / "index.html").exists()
-
-
-def test_a_country_without_a_unique_half_record_leaves_no_gallery_index(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    use_coastline_fixture(tmp_path, monkeypatch)
-    incomplete = swept_country("AA", "Alpha")
-    incomplete["records"] = []
-    invoke, _calls = country_cli([configured_country("AA", "Alpha")], [incomplete])
-    corpus = tmp_path / "corpus"
-    corpus.mkdir()
-    output = tmp_path / "gallery"
-    output.mkdir()
-    (output / "index.html").write_text("stale", encoding="utf-8")
-
-    with pytest.raises(ValueError, match="has no unique 50% result"):
-        build(corpus, output, invoke)
-
-    assert not (output / "index.html").exists()
+    def __call__(self, *args: str, cwd: Path = pg.REPO_ROOT) -> subprocess.CompletedProcess[str]:
+        del cwd
+        self.commands.append(args)
+        if args[:3] == ("gh", "release", "view"):
+            assets = self.assets if self.assets is not None else [self.selected]
+            output = json.dumps({"isDraft": True, "assets": [{"name": name} for name in assets]})
+        elif args[:3] == ("gh", "release", "download"):
+            destination = Path(args[args.index("--dir") + 1]) / self.selected
+            destination.write_bytes(self.archive.read_bytes())
+            output = ""
+        elif args[:3] == ("gh", "release", "delete-asset"):
+            output = ""
+        else:
+            raise AssertionError(args)
+        return subprocess.CompletedProcess(args, 0, stdout=output, stderr="")

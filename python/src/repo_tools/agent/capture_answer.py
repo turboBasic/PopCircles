@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from repo_tools.redact import scrub
+from repo_tools.agent.redact import scrub
 
 ANSWER_FILE = "agent-answer.md"
 

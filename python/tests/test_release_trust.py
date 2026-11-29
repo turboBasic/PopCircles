@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from repo_tools import release_trust as rt
+import repo_tools.release.trust as rt
 
 REPO = "turboBasic/PopCircles"
 TAG = "v1.2.3"

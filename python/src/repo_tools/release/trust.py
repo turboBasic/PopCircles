@@ -283,7 +283,7 @@ def publish(repo: str, directory: Path, bundle: Path, tag: str, commit: str) -> 
     )
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Authorize release source and publication")
     commands = parser.add_subparsers(dest="command", required=True)
     tag_parser = commands.add_parser(
@@ -305,7 +305,7 @@ def main() -> int:
     publish_parser.add_argument("--bundle", required=True)
     publish_parser.add_argument("--tag", required=True)
     publish_parser.add_argument("--commit", required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     repo = os.environ.get("GH_REPO", "")
     try:
         if args.command == "tag":

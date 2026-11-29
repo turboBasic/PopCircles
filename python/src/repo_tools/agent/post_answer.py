@@ -3,8 +3,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from repo_tools.capture_agent_answer import ANSWER_FILE
-from repo_tools.redact import scrub
+from repo_tools.agent.capture_answer import ANSWER_FILE
+from repo_tools.agent.redact import scrub
 
 
 def gh(*args: str, stdin: str | None = None) -> str | None:
