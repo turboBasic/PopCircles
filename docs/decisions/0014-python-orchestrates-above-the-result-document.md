@@ -4,10 +4,12 @@ status: superseded
 date: 2026-10-21
 scope: architecture
 tags: [adr, popcircles]
-superseded_by: 0020
+superseded_by: 0022
 ---
 
 # ADR 0014 — Python orchestrates combined execution above the result document
+
+> Superseded by [ADR 0022](0022-rust-coordinates-installed-user-workflows.md).
 
 ## Decision
 
