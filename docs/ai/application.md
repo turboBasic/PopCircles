@@ -141,6 +141,10 @@ these workflows; the maintainer Gallery keeps its separate Python-led workflow
 geometric territory coverage from published circle answers and registered GISCO geometry, as recorded
 in [ADR 0020](../decisions/0020-python-calculates-territory-coverage.md).
 
+Installed workflows resolve committed configuration and the coastline from the executable's support
+tree, while fetched datasets and generated search data live under the user's data root. Python support
+receives both roots explicitly; checkout commands keep their repository defaults.
+
 - **Keep Python dependency direction explicit.** `domain/` imports only the standard library and
   direct geometry dependencies. `application/` imports domain values and the external result contract,
   never infrastructure or presentation implementations. Package-root `composition.py` wires concrete

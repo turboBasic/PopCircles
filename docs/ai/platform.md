@@ -83,6 +83,12 @@ text and display settings; [`data/config.toml`](../../data/config.toml) owns CLI
 combinations; [`data/registry.toml`](../../data/registry.toml) owns dataset metadata. Keep these concerns
 in their owners rather than duplicating them across files.
 
+Installed executables find these support files under `<prefix>/share/popcircles/data/`, relative to the
+executable in `<prefix>/bin/`. Only the registry's committed coastline is staged there; fetched inputs,
+prepared tables, and caches stay under the user's data root. The installed resource inventory and
+relocation behavior are covered by `python/tests/test_installed_resources.py` and
+`crates/popcircles-cli/tests/commands.rs`.
+
 The judgment around that mechanism:
 
 - Add a new **input** dataset to `data/<kind>/` with a registry entry. Do so only deliberately.

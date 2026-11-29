@@ -153,33 +153,6 @@ Identifiers are flat, sequential and never reused.
   is the one part to leave out: `## Options` legitimately contains an ordered structure, and a lint that
   guesses at the difference is worse than the sweep reading the file.
 
-### FU-20 - The renderer resolves committed data from its own source path
-
-- **Status** — `dormant` (2026-08-15): the project is installed editable, so `__file__` is in the
-  checkout and `data/` is at the repository root. Infrastructure geodata and presentation config
-  modules use `parents[5]`, so that depth is the repository root only
-  while the modules remain at those package locations.
-
-  **The three readers share that assumption, and one consumer writes** (2026-08-16, issue #57).
-  `infrastructure/geodata/dataset_registry.py` reaches `data/registry.toml`,
-  `infrastructure/geodata/data_config.py` reaches `data/config.toml`, and
-  `presentation/maps/presentation_config.py` reaches `data/presentation.toml`. `mise run data:get`
-  then resolves paths against the registry's root to place 428 MB, so under a wheel it would `mkdir` under
-  `site-packages` — it happens to fail loudly first, because the coastline sorts before the raster
-  and has no `fetch_url`, but the message it gives is about a damaged checkout and would be wrong.
-  The registry is the worse of the readers: it is read for the attribution a figure owes, so under a
-  wheel a figure would fail before it could credit anybody.
-- **Condition** — anything installs this project other than editable from a checkout: a `uv tool
-  install`, a `uv publish`, or a workflow running an entry point out of a built wheel. Then both paths
-  resolve under `site-packages`, where no `data/` sits beside the package, and each raises
-  `FileNotFoundError` at read time rather than at import. The sweep is
-  `rg -n 'parents\[5\]' python/src/population_circles/infrastructure/geodata/ python/src/population_circles/presentation/maps/presentation_config.py`.
-- **Fix** — ship the three files as package data, or take each path as an argument defaulting to the
-  current location. The first duplicates committed files into the wheel and owes
-  [`data/README.md`](../data/README.md) a line saying so; the second keeps one copy and moves the choice
-  to the caller, which is the shape the rest of the renderer already takes. One fix covers both, and
-  splitting them would leave a figure half-resolvable.
-
 ### FU-21 - The direct push to main is a concession to an early, solo repository
 
 - **Status** — `dormant` (2026-08-16): one account holds admin, and the open work is documentation and
@@ -340,6 +313,19 @@ Identifiers are flat, sequential and never reused.
   make this due is a diff nobody can review, and one hand-edited file is not that.
 
 ## Closed and retired
+
+### FU-20 - The renderer resolves committed data from its own source path
+
+- **Status** — `closed` (2026-11-29, issue #97): the three Python readers now receive an explicit
+  support root, and registry/config caches are keyed by that resolved root.
+- **Condition** — `dataset_registry.py`, `data_config.py`, and `presentation_config.py` located
+  committed support files through `parents[5]`, which only resolved to the checkout root at their
+  current package locations.
+- **Fix** — pass the selected support root into each reader. Independent-root tests cover registry and
+  config cache selection; installed-resource and renderer regressions cover staged resources,
+  relocation, attribution, and rendering without checkout data (`python/tests/test_dataset_registry.py`,
+  `python/tests/test_data_config.py`, `python/tests/test_installed_resources.py`,
+  `python/tests/test_render_map.py`).
 
 ### FU-24 - The reader hand-copies the wire format's version and its kinds
 
