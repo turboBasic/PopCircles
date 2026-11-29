@@ -154,7 +154,7 @@ def test_the_attest_job_names_each_payload_subject() -> None:
 
 def test_attest_downloads_only_the_current_runs_build_artifacts() -> None:
     download = action_step(jobs_of(workflow("release.yml"))["attest"], "actions/download-artifact")
-    assert "          pattern: popcircles-*\n" in download
+    assert "          pattern: popcircles-final-*\n" in download
     assert "          merge-multiple: true\n" in download
     assert "          path: dist\n" in download
     assert not re.search(
