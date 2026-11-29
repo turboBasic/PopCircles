@@ -16,7 +16,7 @@ Options:
       --origin-lon <ORIGIN_LON>  
       --lon-step <LON_STEP>      
       --lat-step <LAT_STEP>      
-      --cache <CACHE>            Both cache files are this path plus a suffix. Under `out/` by default, which is gitignored — a generated table is never committed [default: out/table]
+      --cache <CACHE>            Both cache files are this path plus a suffix. Defaults to `out/table` in a checkout and under the user data root when installed
       --decimate <DECIMATE>      Fold every k by k block of cells into one table cell. Must divide both grid dimensions [default: 1]
       --digest <DIGEST>          Require this decoded-cells digest; otherwise use the cache header's digest
       --radius-km <RADIUS_KM>    The circle's ground radius: a great-circle arc on the sphere, never a distance in degrees

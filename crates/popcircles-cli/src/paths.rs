@@ -15,9 +15,8 @@ impl RuntimePaths {
     pub(crate) fn discover() -> Self {
         let installed = env::current_exe()
             .ok()
-            .and_then(|executable| executable.parent()?.parent().map(Path::to_path_buf))
-            .map(|prefix| prefix.join("share/popcircles"))
-            .filter(|root| root.join(CONFIG_PATH).is_file() && root.join(REGISTRY_PATH).is_file());
+            .as_deref()
+            .and_then(installed_support_root);
         let checkout_root = env::current_dir()
             .ok()
             .filter(|root| root.join("data").is_dir())
@@ -53,6 +52,14 @@ impl RuntimePaths {
     }
 }
 
+fn installed_support_root(executable: &Path) -> Option<PathBuf> {
+    let bin = executable.parent()?;
+    if bin.file_name()? != "bin" {
+        return None;
+    }
+    Some(bin.parent()?.join("share/popcircles"))
+}
+
 fn user_data_root() -> PathBuf {
     if let Some(root) = env::var_os("XDG_DATA_HOME").filter(|value| !value.is_empty()) {
         return PathBuf::from(root).join("popcircles");
@@ -86,6 +93,15 @@ mod tests {
         assert_eq!(
             paths.registered_path(Path::new("data/population/world.tif"), true),
             PathBuf::from("/home/me/my data/popcircles/data/population/world.tif")
+        );
+    }
+
+    #[test]
+    fn installed_layout_is_selected_even_when_support_files_are_missing() {
+        let executable = Path::new("/opt/pop circles/bin/popcircles");
+        assert_eq!(
+            installed_support_root(executable),
+            Some(PathBuf::from("/opt/pop circles/share/popcircles"))
         );
     }
 }

@@ -16,6 +16,9 @@ use popcircles::grid::{Grid, GridError};
 use popcircles::smallest::Share;
 use popcircles::table::Window;
 
+pub(crate) const DEFAULT_CACHE: &str = "__popcircles_default_cache__";
+pub(crate) const DEFAULT_LEDGER: &str = "__popcircles_default_ledger__";
+
 // `//` rather than `///`, deliberately: clap publishes a flattened struct's description
 // when the command declares none, so this reasoning was the first thing `--help` showed. The words are a
 // maintainer's and the level's own help text is the field's below.
@@ -78,9 +81,9 @@ pub(crate) struct SweepArgs {
 /// resumed from, so there is nothing an opt-out would protect against.
 #[derive(Args, Debug, Clone)]
 pub(crate) struct LedgerArgs {
-    /// The JSON document every probe's maximum is recorded in. Under `out/` beside the cache, which is
-    /// gitignored.
-    #[arg(long, default_value = "out/radii.json")]
+    /// The JSON document every probe's maximum is recorded in. Defaults to `out/radii.json` in a checkout
+    /// and under the user data root when installed.
+    #[arg(long, default_value = DEFAULT_LEDGER, hide_default_value = true)]
     pub(crate) ledger: PathBuf,
 }
 
@@ -227,9 +230,9 @@ impl GridValues {
 
 #[derive(Args, Debug, Clone)]
 pub(crate) struct TableArgs {
-    /// Both cache files are this path plus a suffix. Under `out/` by default, which is gitignored —
-    /// a generated table is never committed.
-    #[arg(long, default_value = "out/table")]
+    /// Both cache files are this path plus a suffix. Defaults to `out/table` in a checkout and under the
+    /// user data root when installed.
+    #[arg(long, default_value = DEFAULT_CACHE, hide_default_value = true)]
     pub(crate) cache: PathBuf,
     /// Fold every k by k block of cells into one table cell. Must divide both grid dimensions.
     #[arg(long, default_value_t = 1)]
