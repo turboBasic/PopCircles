@@ -112,15 +112,15 @@ run = "python -m http.server --bind 127.0.0.1 --directory build/gallery 8000"
 [tasks."gallery:publish"]
 description = "Build and publish the gallery through the draft release handoff"
 depends = ["deps"]
-run = "uv run publish-gallery publish"
+run = "uv run repo-tools gallery publish"
 
 [tasks."gallery:stage"]
 description = "Stage a validated gallery handoff ZIP for Pages"
-run = "uv run publish-gallery stage"
+run = "uv run repo-tools gallery stage"
 
 [tasks."gallery:cleanup"]
 description = "Remove superseded gallery handoff ZIP assets after deployment"
-run = "uv run publish-gallery cleanup"
+run = "uv run repo-tools gallery cleanup"
 
 [tasks.fmt]
 description = "Format Rust, Python, TOML and frontend"
@@ -199,7 +199,7 @@ run = "prek run --all-files cspell cspell-dictionary-order"
 
 # Same shape as `lint:data`: this is what puts the hook in CI.
 [tasks."lint:docs"]
-description = "Check pointers and the Structure tree with the lint-docs entry point"
+description = "Check pointers and the Structure tree with repo-tools lint docs"
 depends = ["deps"]
 run = "prek run --all-files doc-pointers"
 
@@ -241,7 +241,7 @@ depends = ["test:bench", "test:frontend", "test:python", "test:rust"]
 [tasks."test:bench"]
 description = "Exercise the bounded synthetic benchmark record path"
 depends = ["deps"]
-run = "uv run popcircles-bench --smoke"
+run = "uv run repo-tools bench smoke"
 
 [tasks."test:frontend"]
 description = "Run frontend unit, component and production-preview E2E tests"
@@ -337,18 +337,18 @@ depends = ["lint", "typecheck", "test"]
 # tree. Proves the release build compiles for `aarch64-apple-darwin`; does not prove the publish path.
 [tasks."release:smoke"]
 description = "Compile both release legs on demand, macOS included, publishing nothing"
-run = "uv run release-smoke"
+run = "uv run repo-tools release smoke"
 
 # Not in `ci`: authorization reads current GitHub identity and release state over the network.
 [tasks."release:trust"]
 description = "Verify release authorization against the designated GitHub account"
-run = "uv run release-trust"
+run = "uv run repo-tools release trust"
 
 # Not in `lint`, `test` or `ci`, and no later change can put it there: it reaches the network, and a CI
 # checkout deliberately has no raster.
 [tasks."data:get"]
 description = "Fetch every registered dataset not already present, verifying before it is placed"
-run = "uv run fetch-data"
+run = "uv run repo-tools data get"
 
 # Not in `lint`, `test` or `ci`, and no later change can put it there: it needs the raster and one
 # full-resolution search of about ninety minutes.

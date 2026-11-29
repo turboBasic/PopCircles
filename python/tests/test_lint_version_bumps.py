@@ -1,4 +1,4 @@
-from repo_tools import lint_version_bumps as lvb
+import repo_tools.lint.version_bumps as lvb
 
 SNAPSHOT = """---
 source: crates/popcircles/src/report.rs

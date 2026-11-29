@@ -146,7 +146,7 @@ Identifiers are flat, sequential and never reused.
   `scope:` value absent from the closed list in the `write-adr` skill, or carries none at all.
   `wc -l docs/decisions/*.md` and `rg -n '^scope:' docs/decisions/` answer both halves,
   and either answering wrong means the rules held for exactly as long as someone was watching.
-- **Fix** — a check in `python/src/repo_tools/lint_docs.py`, wired into `mise run lint:docs` the way the
+- **Fix** — a check in `python/src/repo_tools/lint/docs.py`, wired into `mise run lint:docs` the way the
   pointer and structure-tree checks already are, with its cases in `python/tests/test_lint_docs.py`. It
   asserts the line count
   and the `scope:` value over every record, since none is exempt. The numbered-list rule
@@ -233,7 +233,7 @@ Identifiers are flat, sequential and never reused.
   matching the extension set has a row, and no file whose row carries a `fetch_url` is tracked. That means
   a `python/src/repo_tools/` entry point reusing
   `population_circles.infrastructure.geodata.dataset_registry`, which is where the registry is
-  parsed — `repo_tools/fetch_data.py` is the precedent for a repo tool importing it, and reusing it
+  parsed — `repo_tools/data/get.py` is the precedent for a repo tool importing it, and reusing it
   rather than writing a second parser is the constraint the hook's own comment raises.
 
   **This reverses a decision the issue thread made outright**: #85 settled on a grep so the hook would stay
@@ -244,7 +244,7 @@ Identifiers are flat, sequential and never reused.
 
 - **Status** — `dormant` (2026-08-16).
 - **Condition** — a repo-relative pointer or a quoted heading in `data/README.md` resolves to nothing.
-  `lint_docs.py`'s `scope_files()` does not sweep that file, and `docs/ai-instructions.md` "Layering" names
+  `lint/docs.py`'s `scope_files()` does not sweep that file, and `docs/ai-instructions.md` "Layering" names
   it a licensed restater of what `data/registry.toml` and the instruction layer own — so it carries
   pointers in both directions and none of them is checked.
 
@@ -298,9 +298,9 @@ Identifiers are flat, sequential and never reused.
   the same change, and it now needs two lines rather than one, with nothing at commit time saying so. The
   failure is silent and asymmetric: Claude reads the new subject and the agent holding a write token does
   not.
-- **Fix** — the equality becomes a case in `python/src/repo_tools/lint_docs.py`, which is already the
+- **Fix** — the equality becomes a case in `python/src/repo_tools/lint/docs.py`, which is already the
   entry point that checks a pointer resolves and is already wired into `lint:docs`. It fits that hook's
-  shape rather than `lint_version_bumps.py`'s: this is an equality that must hold on every run, not a
+  shape rather than `lint/version_bumps.py`'s: this is an equality that must hold on every run, not a
   coupling that fires on a change. The duplication itself is not removable — opencode does not expand
   `CLAUDE.md`'s `@` syntax, which is why `opencode.json` exists at all — so coupling the two lists is the
   whole of what can be done.
@@ -343,13 +343,13 @@ Identifiers are flat, sequential and never reused.
 
 ### FU-24 - The reader hand-copies the wire format's version and its kinds
 
-- **Status** — `closed` (2026-10-23): `check_document_contract()` in `python/src/repo_tools/lint_docs.py`
+- **Status** — `closed` (2026-10-23): `check_document_contract()` in `python/src/repo_tools/lint/docs.py`
   runs with the docs gate and compares production Rust document kinds and schema version with the
   Python reader. Its tests fail for a missing kind and a version mismatch.
 - **Condition** — the copies diverge: a production `Document::KIND` is missing from the Python
   `DocumentKind` literal, an extra Python kind has no Rust publisher, or the two `SCHEMA_VERSION`
   values differ. Test-only Rust kinds are excluded by matching production `Document` implementations.
-- **Fix** — the always-run source comparison in `lint_docs.py`; the reader stays a boundary and does
+- **Fix** — the always-run source comparison in `lint/docs.py`; the reader stays a boundary and does
   not import Rust at runtime, as [ADR 0002](decisions/0002-rust-computes-python-presents.md) requires.
 
 ### FU-08 - Nothing couples the search's initial spacing to a measured figure
@@ -424,7 +424,7 @@ Identifiers are flat, sequential and never reused.
 
 ### FU-02 - Nothing checks that a pointer resolves
 
-- **Status** — `closed` (2026-08-14): `python/src/repo_tools/lint_docs.py` implements the fix below, wired into
+- **Status** — `closed` (2026-08-14): `python/src/repo_tools/lint/docs.py` implements the fix below, wired into
   `mise run lint:docs` (in `lint`) and the `doc-pointers` prek hook.
 - **Condition** — any pointer in a live Markdown document fails to resolve, in any of its four forms:
   a relative Markdown link, a **backticked repository-relative path**, an `ADR NNNN` reference, or an
@@ -452,7 +452,7 @@ Identifiers are flat, sequential and never reused.
 
 ### FU-03 - Nothing couples a wire-format change to a version bump
 
-- **Status** — `closed` (2026-08-15): the `version-bumps` prek hook, `python/src/repo_tools/lint_version_bumps.py`, is
+- **Status** — `closed` (2026-08-15): the `version-bumps` prek hook, `python/src/repo_tools/lint/version_bumps.py`, is
   the tripwire the Fix below asks for, and it carries `FU-06`'s two further pairs in the one hook that
   entry prescribes. Closed while still dormant — the sweep is clean, four commits touch the directory and
   every one is an addition — with three departures from the Fix as written, each measured; see the note

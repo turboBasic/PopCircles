@@ -391,6 +391,9 @@ wheels = [
 name = "popcircles-tools"
 version = "0.0.0"
 source = { editable = "." }
+dependencies = [
+    { name = "typer" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -409,6 +412,7 @@ dev = [
 ]
 
 [package.metadata]
+requires-dist = [{ name = "typer", specifier = ">=0.20.0" }]
 
 [package.metadata.requires-dev]
 dev = [

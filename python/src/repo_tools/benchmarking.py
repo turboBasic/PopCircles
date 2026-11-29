@@ -1,4 +1,3 @@
-import argparse
 import hashlib
 import json
 import os
@@ -13,6 +12,7 @@ import time
 import tomllib
 import uuid
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
@@ -56,6 +56,37 @@ REQUIRED = {
     "cpu_time_seconds",
     "peak_rss_bytes",
 }
+
+
+@dataclass(frozen=True)
+class WorkloadArgs:
+    workload: str
+    history_dir: Path = DEFAULT_HISTORY_DIR
+    samples: int = SAMPLE_COUNT
+    iterations: int | None = None
+    width: int | None = None
+    height: int | None = None
+    factor: int | None = None
+    mode: str | None = None
+    radius_km: float | None = None
+    rows: int | None = None
+    centres: int | None = None
+    cache: Path | None = None
+    dataset: str | None = None
+    spacing: int | None = None
+    workers: int | None = None
+    combination: str | None = None
+    resolution: int | None = None
+    country: str | None = None
+    share: int | None = None
+
+
+@dataclass(frozen=True)
+class ComparisonArgs:
+    before: str
+    after: str
+    before_workers: int
+    after_workers: int
 
 
 def executable(name: str) -> str:
@@ -126,7 +157,7 @@ def system_fields() -> dict[str, object]:
     }
 
 
-def record(  # noqa: PLR0913, PLR0917 — fields map directly to the record schema
+def record(  # noqa: PLR0913, PLR0917 — record schema fields are explicit
     workload: str,
     parameters: Mapping[str, object],
     input_identity: str,
@@ -345,102 +376,11 @@ def comparison_smoke() -> None:
         raise ValueError("comparison fixture accepted an unavailable CPU identity")  # noqa: EM101, TRY003
 
 
-def positive_int(value: str) -> int:
-    number = int(value)
-    if number <= 0:
-        raise argparse.ArgumentTypeError("must be positive")  # noqa: EM101, TRY003
-    return number
-
-
-def positive_float(value: str) -> float:
-    number = float(value)
-    if number <= 0:
-        raise argparse.ArgumentTypeError("must be positive")  # noqa: EM101, TRY003
-    return number
-
-
-def share_percent(value: str) -> int:
-    number = positive_int(value)
-    if number > MAX_SHARE_PERCENT:
-        raise argparse.ArgumentTypeError("must be between 1 and 100")  # noqa: EM101, TRY003
-    return number
-
-
-def worker_count(value: str) -> int:
-    number = positive_int(value)
-    if number > MAX_WORKERS:
-        raise argparse.ArgumentTypeError(f"must be at most {MAX_WORKERS}")  # noqa: EM102, TRY003
-    return number
-
-
-def add_record_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--history-dir", type=Path, default=DEFAULT_HISTORY_DIR)
-    parser.add_argument("--samples", type=positive_int, default=SAMPLE_COUNT)
-
-
-def parser() -> argparse.ArgumentParser:
-    root = argparse.ArgumentParser()
-    workloads = root.add_subparsers(dest="workload", required=True)
-
-    synthetic = workloads.add_parser("synthetic")
-    synthetic.add_argument("--iterations", type=positive_int, default=10_000)
-    add_record_options(synthetic)
-
-    table = workloads.add_parser("table-build")
-    table.add_argument("--width", type=positive_int, required=True)
-    table.add_argument("--height", type=positive_int, required=True)
-    table.add_argument("--factor", type=positive_int, required=True)
-    table.add_argument("--mode", choices=["discard", "write"], default="discard")
-    add_record_options(table)
-
-    kernel = workloads.add_parser("kernel")
-    kernel.add_argument("--width", type=positive_int, required=True)
-    kernel.add_argument("--height", type=positive_int, required=True)
-    kernel.add_argument("--radius-km", type=positive_float, required=True)
-    kernel.add_argument("--rows", type=positive_int, default=128)
-    add_record_options(kernel)
-
-    circle = workloads.add_parser("circle-evaluation")
-    circle.add_argument("--radius-km", type=positive_float, required=True)
-    circle.add_argument("--centres", type=positive_int, required=True)
-    circle.add_argument("--cache", type=Path)
-    add_record_options(circle)
-
-    world = workloads.add_parser("world-search")
-    world.add_argument("--dataset", required=True)
-    world.add_argument("--cache", type=Path, required=True)
-    world.add_argument("--radius-km", type=positive_float, required=True)
-    world.add_argument("--spacing", type=positive_int, required=True)
-    world.add_argument("--workers", type=worker_count, default=1)
-    add_record_options(world)
-
-    country = workloads.add_parser("country-search")
-    country.add_argument("--combination", required=True)
-    country.add_argument("--resolution", type=positive_int, required=True)
-    country.add_argument("--country", required=True)
-    country.add_argument("--share", type=share_percent, required=True)
-    country.add_argument("--spacing", type=positive_int, required=True)
-    country.add_argument("--workers", type=worker_count, default=1)
-    add_record_options(country)
-
-    compare = workloads.add_parser("compare")
-    compare.add_argument("--before", required=True)
-    compare.add_argument("--after", required=True)
-    compare.add_argument("--before-workers", type=worker_count, required=True)
-    compare.add_argument("--after-workers", type=worker_count, required=True)
-    compare.add_argument(
-        "target_workload",
-        choices=[
-            "synthetic",
-            "table-build",
-            "kernel",
-            "circle-evaluation",
-            "world-search",
-            "country-search",
-        ],
-    )
-    compare.add_argument("workload_args", nargs=argparse.REMAINDER)
-    return root
+def _value[T](value: T | None) -> T:
+    if value is None:
+        message = "benchmark workload is missing a required value"
+        raise RuntimeError(message)
+    return value
 
 
 def build_bench(name: str) -> Path:
@@ -474,7 +414,12 @@ def build_cli() -> Path:
 def run_captured(command: list[str], *, workers: int = 1) -> dict[str, object]:
     request = json.dumps({"command": command, "workers": workers})
     result = subprocess.run(  # noqa: S603 — fixed Python worker argv, no shell
-        [sys.executable, str(Path(__file__).resolve()), "--capture", request],
+        [
+            sys.executable,
+            str(Path(__file__).resolve().parent / "bench" / "worker.py"),
+            "_capture",
+            request,
+        ],
         cwd=REPO_ROOT,
         check=True,
         capture_output=True,
@@ -554,67 +499,77 @@ def country_identity(combination: str, resolution: int) -> str:
     return hashlib.sha256(manifest.read_bytes()).hexdigest()
 
 
-def component_record(args: argparse.Namespace) -> dict[str, object]:
+def component_record(args: WorkloadArgs) -> dict[str, object]:
     bench_name = {"table-build": "table_build", "kernel": "kernel", "circle-evaluation": "circle"}[
         args.workload
     ]
     executable_path = build_bench(bench_name)
     command = [str(executable_path)]
     if args.workload == "table-build":
+        width = _value(args.width)
+        height = _value(args.height)
+        factor = _value(args.factor)
+        mode = args.mode or "discard"
         command.extend(
             [
                 "--width",
-                str(args.width),
+                str(width),
                 "--height",
-                str(args.height),
+                str(height),
                 "--factor",
-                str(args.factor),
+                str(factor),
                 "--mode",
-                args.mode,
+                mode,
                 "--samples",
                 str(args.samples),
             ]
         )
         parameters = {
-            "width": args.width,
-            "height": args.height,
-            "factor": args.factor,
-            "mode": args.mode,
+            "width": width,
+            "height": height,
+            "factor": factor,
+            "mode": mode,
             "samples": args.samples,
         }
         identity = "synthetic:generated-raster-v1"
-        cache_mode = "synthetic-cache-write" if args.mode == "write" else "synthetic-no-cache"
+        cache_mode = "synthetic-cache-write" if mode == "write" else "synthetic-no-cache"
     elif args.workload == "kernel":
+        width = _value(args.width)
+        height = _value(args.height)
+        radius_km = _value(args.radius_km)
+        rows = _value(args.rows)
         command.extend(
             [
                 "--width",
-                str(args.width),
+                str(width),
                 "--height",
-                str(args.height),
+                str(height),
                 "--radius-km",
-                str(args.radius_km),
+                str(radius_km),
                 "--rows",
-                str(args.rows),
+                str(rows),
                 "--samples",
                 str(args.samples),
             ]
         )
         parameters = {
-            "width": args.width,
-            "height": args.height,
-            "radius_km": args.radius_km,
-            "rows": args.rows,
+            "width": width,
+            "height": height,
+            "radius_km": radius_km,
+            "rows": rows,
             "samples": args.samples,
         }
         identity = "synthetic:whole-globe-grid"
         cache_mode = "no-cache"
     else:
+        radius_km = _value(args.radius_km)
+        centres = _value(args.centres)
         command.extend(
             [
                 "--radius-km",
-                str(args.radius_km),
+                str(radius_km),
                 "--centres",
-                str(args.centres),
+                str(centres),
                 "--samples",
                 str(args.samples),
             ]
@@ -627,8 +582,8 @@ def component_record(args: argparse.Namespace) -> dict[str, object]:
             identity = "synthetic:resident-ramp-v1"
             cache_mode = "resident"
         parameters = {
-            "radius_km": args.radius_km,
-            "centres": args.centres,
+            "radius_km": radius_km,
+            "centres": centres,
             "cache": str(args.cache) if args.cache else None,
             "samples": args.samples,
         }
@@ -649,7 +604,7 @@ def component_record(args: argparse.Namespace) -> dict[str, object]:
     )
 
 
-def search_record(args: argparse.Namespace) -> dict[str, object]:
+def search_record(args: WorkloadArgs) -> dict[str, object]:  # noqa: PLR0915 — world and country measurements differ
     binary = build_cli()
     raw: list[float] = []
     answers: list[dict[str, object]] = []
@@ -657,42 +612,62 @@ def search_record(args: argparse.Namespace) -> dict[str, object]:
     peak_rss: int | None = None
     parameters: dict[str, object]
     if args.workload == "world-search":
-        identity = cache_identity(args.cache)
+        cache = _value(args.cache)
+        radius_km = _value(args.radius_km)
+        spacing = _value(args.spacing)
+        dataset = _value(args.dataset)
+        workers = _value(args.workers)
+        identity = cache_identity(cache)
         parameters = {
-            "dataset": args.dataset,
-            "cache": str(args.cache),
-            "radius_km": args.radius_km,
-            "spacing": args.spacing,
+            "dataset": dataset,
+            "cache": str(cache),
+            "radius_km": radius_km,
+            "spacing": spacing,
             "samples": args.samples,
         }
     else:
-        identity = country_identity(args.combination, args.resolution)
+        combination = _value(args.combination)
+        resolution = _value(args.resolution)
+        country = _value(args.country)
+        share = _value(args.share)
+        spacing = _value(args.spacing)
+        workers = _value(args.workers)
+        identity = country_identity(combination, resolution)
         parameters = {
-            "combination": args.combination,
-            "resolution": args.resolution,
-            "country": args.country,
-            "share": args.share,
-            "spacing": args.spacing,
+            "combination": combination,
+            "resolution": resolution,
+            "country": country,
+            "share": share,
+            "spacing": spacing,
             "samples": args.samples,
         }
     with tempfile.TemporaryDirectory(prefix="popcircles-bench-") as temporary:
         for index in range(args.samples):
             if args.workload == "world-search":
+                dataset = _value(args.dataset)
+                cache = _value(args.cache)
+                radius_km = _value(args.radius_km)
+                spacing = _value(args.spacing)
                 command = [
                     str(binary),
                     "--log-level",
                     "error",
                     "most-populous",
                     "--dataset",
-                    args.dataset,
+                    dataset,
                     "--cache",
-                    str(repo_path(args.cache)),
+                    str(repo_path(cache)),
                     "--radius-km",
-                    str(args.radius_km),
+                    str(radius_km),
                     "--spacing",
-                    str(args.spacing),
+                    str(spacing),
                 ]
             else:
+                combination = _value(args.combination)
+                resolution = _value(args.resolution)
+                country = _value(args.country)
+                share = _value(args.share)
+                spacing = _value(args.spacing)
                 command = [
                     str(binary),
                     "--log-level",
@@ -700,19 +675,19 @@ def search_record(args: argparse.Namespace) -> dict[str, object]:
                     "country",
                     "smallest",
                     "--combination",
-                    args.combination,
+                    combination,
                     "--resolution",
-                    str(args.resolution),
+                    str(resolution),
                     "--country",
-                    args.country,
+                    country,
                     "--share",
-                    str(args.share),
+                    str(share),
                     "--spacing",
-                    str(args.spacing),
+                    str(spacing),
                     "--ledger",
                     str(Path(temporary) / f"ledger-{index}.json"),
                 ]
-            measured = run_captured(command, workers=args.workers)
+            measured = run_captured(command, workers=workers)
             answer = json_object(json.loads(str(measured["stdout"])))
             if args.workload == "country-search":
                 answer = json_object(answer.get("result"))
@@ -750,7 +725,7 @@ def search_record(args: argparse.Namespace) -> dict[str, object]:
         cpu_time,
         peak_rss,
         "release",
-        args.workers,
+        workers,
         "mapped",
     )
     if args.workload == "country-search":
@@ -760,19 +735,21 @@ def search_record(args: argparse.Namespace) -> dict[str, object]:
     return result
 
 
-def run(args: argparse.Namespace) -> dict[str, object]:
+def run(args: WorkloadArgs) -> dict[str, object]:
     if args.workload == "synthetic":
-        return synthetic_record(args.iterations, args.samples)
+        return synthetic_record(args.iterations or 10_000, args.samples)
     if args.workload in {"table-build", "kernel", "circle-evaluation"}:
         return component_record(args)
     return search_record(args)
 
 
 def workload_argv(
-    args: argparse.Namespace, history: Path, samples: int, workers: int | None = None
+    args: WorkloadArgs, history: Path, samples: int, workers: int | None = None
 ) -> list[str]:
     arguments = [args.workload]
-    for name, original in vars(args).items():
+    for field in fields(args):
+        name = field.name
+        original = getattr(args, name)
         if name in {"workload", "history_dir", "samples"} or original is None:
             continue
         argument = workers if name == "workers" and workers is not None else original
@@ -791,11 +768,11 @@ def resolve_commit(revision: str) -> str:
 def run_revision(
     worktree: Path,
     commit: str,
-    args: argparse.Namespace,
+    args: WorkloadArgs,
     history: Path,
     workers: int | None = None,
 ) -> tuple[dict[str, object], Path]:
-    entrypoint = Path(__file__).resolve()
+    entrypoint = Path(__file__).resolve().parent / "bench" / "worker.py"
     result = subprocess.run(  # noqa: S603 — fixed Python entrypoint and parsed workload argv
         [sys.executable, str(entrypoint), *workload_argv(args, history, 1, workers)],
         cwd=worktree,
@@ -824,14 +801,16 @@ def run_revision(
     return measured, path
 
 
-def share_inputs(worktree: Path, workload: argparse.Namespace) -> None:
+def share_inputs(worktree: Path, workload: WorkloadArgs) -> None:
     with (worktree / "data/registry.toml").open("rb") as registry_file:
         registry = tomllib.load(registry_file)["datasets"]
     if workload.workload == "world-search":
-        names = [workload.dataset]
+        names = [_value(workload.dataset)]
     elif workload.workload == "country-search":
+        combination = _value(workload.combination)
+        resolution = _value(workload.resolution)
         with (worktree / "data/config.toml").open("rb") as config_file:
-            selection = tomllib.load(config_file)["combinations"][workload.combination]
+            selection = tomllib.load(config_file)["combinations"][combination]
         resolution = selection["resolutions"][str(workload.resolution)]
         link_input(worktree, resolution["local"])
         names = [selection["population_source"], selection["boundary_source"]]
@@ -856,7 +835,7 @@ def link_input(worktree: Path, relative: str) -> None:
         target.symlink_to(source.resolve(), target_is_directory=source.is_dir())
 
 
-def compare(args: argparse.Namespace, workload: argparse.Namespace) -> Path:  # noqa: PLR0915 — measured pass order is explicit
+def compare(args: ComparisonArgs, workload: WorkloadArgs) -> Path:  # noqa: PLR0915 — measured pass order is explicit
     before_commit = resolve_commit(args.before)
     after_commit = resolve_commit(args.after)
     if before_commit == after_commit:
@@ -977,46 +956,16 @@ def compare(args: argparse.Namespace, workload: argparse.Namespace) -> Path:  # 
     return result
 
 
-def main() -> None:
-    if len(sys.argv) > 1 and sys.argv[1] == "--capture":
-        request = json_object(json.loads(sys.argv[2]))
-        command = request.get("command")
-        workers = request.get("workers")
-        if not isinstance(command, list):
-            raise SystemExit("benchmark worker command must be a list of strings")  # noqa: EM101, TRY003
-        command_items = cast(list[object], command)
-        if not command_items or not all(isinstance(item, str) for item in command_items):
-            raise SystemExit("benchmark worker command must be a list of strings")  # noqa: EM101, TRY003
-        command = cast(list[str], command_items)
-        if (
-            not isinstance(workers, int)
-            or isinstance(workers, bool)
-            or not 1 <= workers <= MAX_WORKERS
-        ):
-            raise SystemExit("benchmark worker count must be between 1 and 256")  # noqa: EM101, TRY003
-        capture(command, workers)
-        return
-    if sys.argv[1:] == ["--smoke"]:
-        smoke()
-        return
-    args = parser().parse_args()
-    if args.workload == "compare":
-        workload_args = parser().parse_args([args.target_workload, *args.workload_args])
-        result_path = compare(args, workload_args)
-        print(result_path)
-        if json.loads(result_path.read_text(encoding="utf-8")).get("answers_equal") is False:
-            message = "country search answer signatures differ"
-            raise SystemExit(message)
-        return
-    result = run(args)
-    print(
-        write_record(
-            args.history_dir,
-            result,
-            require_clean=args.history_dir.resolve() == DEFAULT_HISTORY_DIR,
-        )
-    )
-
-
-if __name__ == "__main__":
-    main()
+def capture_request(payload: str) -> None:
+    request = json_object(json.loads(payload))
+    command = request.get("command")
+    workers = request.get("workers")
+    if not isinstance(command, list):
+        raise SystemExit("benchmark worker command must be a list of strings")  # noqa: EM101, TRY003
+    command_items = cast(list[object], command)
+    if not command_items or not all(isinstance(item, str) for item in command_items):
+        raise SystemExit("benchmark worker command must be a list of strings")  # noqa: EM101, TRY003
+    command = cast(list[str], command_items)
+    if not isinstance(workers, int) or isinstance(workers, bool) or not 1 <= workers <= MAX_WORKERS:
+        raise SystemExit("benchmark worker count must be between 1 and 256")  # noqa: EM101, TRY003
+    capture(command, workers)

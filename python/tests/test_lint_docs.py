@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from repo_tools import lint_docs
+import repo_tools.lint.docs as lint_docs
 
 
 def not_ignored(_path: str) -> bool:

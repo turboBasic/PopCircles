@@ -180,7 +180,7 @@ repos:
       # is exactly the case it exists to catch.
       - id: doc-pointers
         name: doc pointers and Structure tree resolve
-        entry: uv run lint-docs
+        entry: uv run repo-tools lint docs
         language: system
         always_run: true
         pass_filenames: false
@@ -191,7 +191,7 @@ repos:
       # and a deleted snapshot is a whole payload type withdrawn.
       - id: version-bumps
         name: a moved format shape bumps its version
-        entry: uv run lint-version-bumps
+        entry: uv run repo-tools lint version-bumps
         language: system
         always_run: true
         pass_filenames: false

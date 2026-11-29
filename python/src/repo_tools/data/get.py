@@ -1,12 +1,10 @@
-import argparse
 import hashlib
 import os
 import shutil
-import sys
 import urllib.request
 from pathlib import Path
 
-from population_circles.infrastructure.geodata.dataset_registry import REPO_ROOT, Registry, load
+from population_circles.infrastructure.geodata.dataset_registry import Registry
 
 CHUNK = 1 << 20
 FIX = "mise run data:get"
@@ -106,26 +104,3 @@ def acquire(registry: Registry, root: Path, dataset: str | None = None) -> list[
         if entry.attribution.strip():
             owed.append(f"{key} — {entry.licence}:\n{entry.attribution.strip()}")
     return owed
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--dataset", metavar="KEY")
-    args = parser.parse_args()
-    try:
-        owed = acquire(load(), REPO_ROOT, args.dataset)
-    # URLError subclasses OSError, so one clause covers a failed request and a failed write.
-    except (FetchError, OSError) as error:
-        print(f"{error}", file=sys.stderr)
-        return 1
-    if owed:
-        # Printed on success because acquiring the bytes is when the obligation is acquired —
-        # ADR 0009's third consequence.
-        print("\nPublishing anything derived from this data requires the attribution below.")
-        for text in owed:
-            print(f"\n{text}")
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

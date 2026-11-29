@@ -131,13 +131,13 @@ jobs:
 
       # Reads the session back rather than this step's own stdout — the pretty terminal rendering has
       # no reliable seam to cut the final answer from. `AGENT_SECRET_OPENROUTER_API_KEY` is the scrub
-      # twin `repo_tools.redact` matches by prefix, not the real credential: this step makes no API
+      # twin `repo_tools.agent.redact` matches by prefix, not the real credential: this step makes no API
       # call, so it never needs one. continue-on-error for the same reason as "Run the gates" below.
       - name: Capture the agent's answer
         continue-on-error: true
         env:
           AGENT_SECRET_OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: uv run capture-agent-answer
+        run: uv run repo-tools agent capture-answer
 
       # Before the gates, not tidiness: `prek run --all-files` reads the git index, so an untracked
       # file the agent wrote is invisible to every hook until it is staged.
@@ -162,7 +162,7 @@ jobs:
           AGENT_SECRET_GH_TOKEN: ${{ steps.app-token.outputs.token }}
           ISSUE: ${{ inputs.issue }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: uv run post-agent-answer
+        run: uv run repo-tools agent post-answer
 
       # continue-on-error: a red gate is a result this run reports, not a reason to end without one.
       # `shell: bash` supplies pipefail, without which `tee` would mask the status this step is judged on.

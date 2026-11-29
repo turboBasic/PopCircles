@@ -4,7 +4,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
+REPO_ROOT = Path(__file__).resolve().parents[4]
 
 WORKFLOW = "release-smoke.yml"
 
@@ -136,8 +136,9 @@ def findings(run_jobs: list[Job], uploaded: frozenset[str]) -> list[str]:
     return found
 
 
-def main() -> int:
-    requested = sys.argv[1] if len(sys.argv) > 1 else None
+def main(argv: list[str] | None = None) -> int:
+    arguments = sys.argv[1:] if argv is None else argv
+    requested = arguments[0] if arguments else None
     branch = git("rev-parse", "--abbrev-ref", "HEAD")
     ref = requested or branch
     if ref is None or ref == "HEAD":
