@@ -2925,7 +2925,15 @@ impl InstalledCliFixture {
     }
 }
 
-fn local_dataset_server(body: Vec<u8>) -> (String, JoinHandle<()>) {
+fn local_dataset_server(body: &[u8]) -> (String, JoinHandle<()>) {
+    local_dataset_response(200, body.to_vec(), body.len())
+}
+
+fn local_dataset_response(
+    status: u16,
+    body: Vec<u8>,
+    declared_length: usize,
+) -> (String, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let server = thread::spawn(move || {
@@ -2938,12 +2946,8 @@ fn local_dataset_server(body: Vec<u8>) -> (String, JoinHandle<()>) {
             request.extend_from_slice(&buffer[..count]);
         }
         assert!(String::from_utf8_lossy(&request).starts_with("GET /fixture-data "));
-        write!(
-            stream,
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-            body.len()
-        )
-        .unwrap();
+        let reason = if status == 200 { "OK" } else { "Not Found" };
+        write!(stream, "HTTP/1.1 {status} {reason}\r\nContent-Length: {declared_length}\r\nConnection: close\r\n\r\n").unwrap();
         stream.write_all(&body).unwrap();
     });
     (format!("http://{address}/fixture-data"), server)
@@ -2971,7 +2975,7 @@ fn installed_data_get_fetches_one_registered_fixture_to_the_user_data_root() {
     let fixture = InstalledCliFixture::new(temporary.path());
     let bytes = b"fixture dataset bytes";
     let digest = hex::encode(Sha256::digest(bytes));
-    let (url, server) = local_dataset_server(bytes.to_vec());
+    let (url, server) = local_dataset_server(bytes);
     let registry = fixture.prefix.join("share/popcircles/data/registry.toml");
     let mut contents = std::fs::read_to_string(&registry).unwrap();
     write!(
@@ -3012,6 +3016,91 @@ fn installed_data_get_fetches_one_registered_fixture_to_the_user_data_root() {
             .exists()
     );
     assert_eq!(std::fs::read_to_string(registry).unwrap(), contents);
+}
+
+#[test]
+fn installed_data_get_does_not_publish_failed_or_unverified_transfers() {
+    let cases = [
+        ("failed-status", 404, b"not found".as_slice(), 9, 9),
+        ("length-mismatch", 200, b"short".as_slice(), 5, 8),
+        ("checksum-mismatch", 200, b"wrong".as_slice(), 5, 5),
+        ("interrupted", 200, b"part".as_slice(), 9, 9),
+    ];
+
+    for (key, status, body, declared_length, expected_bytes) in cases {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = InstalledCliFixture::new(temporary.path());
+        let valid_bytes = b"valid";
+        let expected_digest = if key == "checksum-mismatch" {
+            hex::encode(Sha256::digest(valid_bytes))
+        } else {
+            hex::encode(Sha256::digest(body))
+        };
+        let (url, server) = local_dataset_response(status, body.to_vec(), declared_length);
+        let relative = format!("data/settlements/{key}.geojson");
+        let registered = fixture.prefix.join("share/popcircles/data/registry.toml");
+        let mut contents = std::fs::read_to_string(&registered).unwrap();
+        write!(
+            contents,
+            "\n[datasets.{key}]\nkind = \"settlement-vector\"\npath = \"{relative}\"\nbytes = {expected_bytes}\nsha256 = \"{expected_digest}\"\nfetch_url = \"{url}\"\nlicence = \"Fixture licence\"\nattribution = \"Fixture credit\"\n"
+        )
+        .unwrap();
+        std::fs::write(&registered, contents).unwrap();
+
+        let destination = fixture.data_root.join(relative);
+        let output = Command::new(&fixture.executable)
+            .current_dir(&fixture.unrelated)
+            .env("XDG_DATA_HOME", &fixture.xdg_data_home)
+            .args(["data", "get", "--dataset", key])
+            .output()
+            .unwrap();
+        server.join().unwrap();
+
+        assert!(!output.status.success(), "{key}: {output:?}");
+        assert!(!destination.exists(), "{key} published unverified bytes");
+        let parent = destination.parent().unwrap();
+        if parent.exists() {
+            assert_eq!(
+                std::fs::read_dir(parent).unwrap().count(),
+                1,
+                "{key} left staging files"
+            );
+        }
+    }
+}
+
+#[test]
+fn installed_data_get_preserves_an_existing_file_that_differs_from_the_registry() {
+    let temporary = tempfile::tempdir().unwrap();
+    let fixture = InstalledCliFixture::new(temporary.path());
+    let previous = b"previously verified bytes";
+    let replacement = b"new registered bytes";
+    let key = "changed-fixture";
+    let relative = format!("data/settlements/{key}.geojson");
+    let destination = fixture.data_root.join(&relative);
+    std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    std::fs::write(&destination, previous).unwrap();
+
+    let registered = fixture.prefix.join("share/popcircles/data/registry.toml");
+    let mut contents = std::fs::read_to_string(&registered).unwrap();
+    write!(
+        contents,
+        "\n[datasets.{key}]\nkind = \"settlement-vector\"\npath = \"{relative}\"\nbytes = {}\nsha256 = \"{}\"\nfetch_url = \"http://127.0.0.1:1/unused\"\nlicence = \"Fixture licence\"\nattribution = \"Fixture credit\"\n",
+        replacement.len(),
+        hex::encode(Sha256::digest(replacement))
+    )
+    .unwrap();
+    std::fs::write(registered, contents).unwrap();
+
+    let output = Command::new(&fixture.executable)
+        .current_dir(&fixture.unrelated)
+        .env("XDG_DATA_HOME", &fixture.xdg_data_home)
+        .args(["data", "get", "--dataset", key])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(std::fs::read(destination).unwrap(), previous);
 }
 
 fn write_relocation_inputs(data_root: &std::path::Path) {
