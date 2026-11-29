@@ -336,7 +336,9 @@ def _stage_user_data(data_root: Path, support_root: Path, boundary_text: str) ->
         transform=from_origin(-180.0, 90.0, 10.0, 10.0),
         nodata=-3.402823e38,
     ) as dataset:
-        dataset.write(np.arange(1, 649, dtype=np.float32).reshape((18, 36)), 1)
+        population = np.zeros((18, 36), dtype=np.float32)
+        population[8, 17] = 100_000
+        dataset.write(population, 1)
     population_bytes = population_path.read_bytes()
     registry_path = support_root / "data/registry.toml"
     registry = registry_path.read_text(encoding="utf-8")
