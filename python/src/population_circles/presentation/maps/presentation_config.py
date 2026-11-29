@@ -6,8 +6,9 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
-_REPO_ROOT = Path(__file__).resolve().parents[5]
-_PRESENTATION_CONFIG = _REPO_ROOT / "data" / "presentation.toml"
+from population_circles.infrastructure.geodata.paths import REPO_ROOT
+
+_PRESENTATION_CONFIG = REPO_ROOT / "data" / "presentation.toml"
 _CountryProjection = Literal[
     "plate-carree",
     "orthographic",
@@ -193,8 +194,13 @@ def _parse(text: str, *, source: Path = _PRESENTATION_CONFIG) -> PresentationCon
         raise ValueError(message) from error
 
 
-def load() -> PresentationConfig:
-    return _parse(_PRESENTATION_CONFIG.read_text(encoding="utf-8"))
+def load(support_root: Path | None = None) -> PresentationConfig:
+    config_path = (
+        _PRESENTATION_CONFIG
+        if support_root is None
+        else support_root / "data" / "presentation.toml"
+    )
+    return _parse(config_path.read_text(encoding="utf-8"), source=config_path)
 
 
 def map_text_rendering() -> tuple[bool, bool]:

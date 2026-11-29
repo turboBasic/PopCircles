@@ -182,5 +182,6 @@ def _load(registry_path: Path) -> Registry:
     return _parse(registry_path.read_text(encoding="utf-8"))
 
 
-def load(support_root: Path = REPO_ROOT) -> Registry:
-    return _load((support_root / "data" / "registry.toml").resolve())
+def load(support_root: Path | None = None) -> Registry:
+    registry_path = _REGISTRY if support_root is None else support_root / "data" / "registry.toml"
+    return _load(registry_path.resolve())

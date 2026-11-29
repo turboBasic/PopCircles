@@ -20,6 +20,7 @@ from typer.testing import CliRunner
 
 import population_circles.application.use_cases.render_map as render_map_use_case
 import population_circles.application.use_cases.territory_coverage as territory_coverage_use_case
+import population_circles.infrastructure.geodata.data_config as data_config_module
 import population_circles.infrastructure.geodata.map_layers as map_layers_module
 import population_circles.presentation.maps.labels as map_labels_module
 import population_circles.presentation.maps.metadata as map_metadata_module
@@ -52,6 +53,7 @@ from population_circles.infrastructure.geodata.map_layers import (
     MapLayers,
     MapSources,
     citation,
+    load_map_layers as read_map_layers,
     registered_coastline,
 )
 from population_circles.presentation import cli
@@ -71,6 +73,9 @@ from population_circles.presentation.maps.presentation_config import (
 from population_circles.presentation.maps.render_map import (
     render,
     title_of,
+)
+from population_circles.presentation.maps.source_selection import (
+    registered_map_sources as select_registered_map_sources,
 )
 from population_circles_test_support import (
     CENTRE_LAT,
@@ -1228,3 +1233,215 @@ def test_main_credits_the_dataset_its_document_names_and_not_a_constant(
         == 0
     )
     assert drawn == ["the credit the second dataset requires"]
+
+
+def test_installed_renderer_reads_support_and_fetched_map_sources_from_separate_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    support_root = tmp_path / "support resources"
+    data_root = tmp_path / "user data"
+    support_data = support_root / "data"
+    user_data = data_root / "data"
+    support_data.mkdir(parents=True)
+    support_text = (
+        '[defaults]\ncoastline_dataset = "coastline-fixture"\n'
+        'country_combination = "fixture"\n'
+        "[combinations.fixture]\n"
+        'boundary_source = "dataset:unavailable-boundaries"\n'
+    )
+    (support_data / "config.toml").write_text(support_text, encoding="utf-8")
+    (support_data / "presentation.toml").write_text(
+        "[map_text]\nrender_title = true\nrender_description = true\n"
+        "[gallery]\nexcluded_country_ids = []\n"
+        '[map_sources]\nterrain_default = "terrain-fixture"\n'
+        'lakes = "lakes-fixture"\nrivers = "rivers-fixture"\n'
+        'roads = "roads-fixture"\nplaces = "places-fixture"\n'
+        '[country_maps]\ndefault_projection = "orthographic"\n',
+        encoding="utf-8",
+    )
+    digest = "0" * 64
+    (support_data / "registry.toml").write_text(
+        f"""[datasets.coastline-fixture]
+kind = "boundary-vector"
+path = "data/boundaries/coastline-fixture.geojson"
+bytes = 1
+sha256 = "{digest}"
+source_url = "https://example.invalid/coastline"
+licence = "Test"
+licence_url = "https://example.invalid/licence"
+attribution = ""
+
+[datasets.terrain-fixture]
+kind = "terrain-raster"
+path = "data/terrain/terrain-fixture.tif"
+bytes = 7
+sha256 = "{digest}"
+fetch_url = "https://example.invalid/terrain"
+source_url = "https://example.invalid/terrain-source"
+licence = "Test"
+licence_url = "https://example.invalid/licence"
+attribution = "Fixture map credit"
+format = "GeoTIFF"
+width = 2
+height = 2
+epsg = 4326
+x_origin = -180.0
+y_origin = 90.0
+x_step = 180.0
+y_step = -90.0
+
+[datasets.lakes-fixture]
+kind = "map-context-vector"
+path = "data/context/lakes-fixture.geojson"
+bytes = 0
+sha256 = "{digest}"
+fetch_url = "https://example.invalid/lakes"
+source_url = "https://example.invalid/lakes-source"
+licence = "Test"
+licence_url = "https://example.invalid/licence"
+attribution = ""
+format = "GeoJSON"
+crs = "OGC:CRS84"
+feature_count = 1
+revision = "fixture"
+
+[datasets.rivers-fixture]
+kind = "map-context-vector"
+path = "data/context/rivers-fixture.geojson"
+bytes = 0
+sha256 = "{digest}"
+fetch_url = "https://example.invalid/rivers"
+source_url = "https://example.invalid/rivers-source"
+licence = "Test"
+licence_url = "https://example.invalid/licence"
+attribution = ""
+format = "GeoJSON"
+crs = "OGC:CRS84"
+feature_count = 1
+revision = "fixture"
+
+[datasets.roads-fixture]
+kind = "map-context-vector"
+path = "data/context/roads-fixture.geojson"
+bytes = 0
+sha256 = "{digest}"
+fetch_url = "https://example.invalid/roads"
+source_url = "https://example.invalid/roads-source"
+licence = "Test"
+licence_url = "https://example.invalid/licence"
+attribution = ""
+format = "GeoJSON"
+crs = "OGC:CRS84"
+feature_count = 1
+revision = "fixture"
+
+[datasets.places-fixture]
+kind = "settlement-vector"
+path = "data/settlements/places-fixture.geojson"
+bytes = 0
+sha256 = "{digest}"
+fetch_url = "https://example.invalid/places"
+source_url = "https://example.invalid/places-source"
+licence = "Test"
+licence_url = "https://example.invalid/licence"
+attribution = ""
+""",
+        encoding="utf-8",
+    )
+    (support_data / "boundaries").mkdir()
+    (support_data / "boundaries/coastline-fixture.geojson").write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {},
+                        "geometry": {
+                            "type": "LineString",
+                            "coordinates": [[-180, 0], [180, 0]],
+                        },
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    fixtures = {
+        "context/lakes-fixture.geojson": {
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]],
+        },
+        "context/rivers-fixture.geojson": {"type": "LineString", "coordinates": [[0, 0], [1, 1]]},
+        "context/roads-fixture.geojson": {"type": "LineString", "coordinates": [[1, 0], [1, 1]]},
+        "settlements/places-fixture.geojson": {"type": "Point", "coordinates": [0, 0]},
+    }
+    for relative_path, geometry in fixtures.items():
+        path = user_data / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        properties = (
+            {"sov_a3": "FRA", "min_zoom": 4}
+            if relative_path.endswith("roads-fixture.geojson")
+            else {"FEATURECLA": "Admin-0 capital", "NAME": "Fixture", "POP_MAX": 100_000}
+            if relative_path.endswith("places-fixture.geojson")
+            else {}
+        )
+        path.write_text(
+            json.dumps(
+                {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {"type": "Feature", "properties": properties, "geometry": geometry}
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+    terrain_path = user_data / "terrain/terrain-fixture.tif"
+    terrain_path.parent.mkdir(parents=True)
+    terrain_path.write_bytes(b"terrain")
+
+    forbidden_root = tmp_path / "checkout data must not be read"
+    monkeypatch.setattr(data_config_module, "_CONFIG_PATH", forbidden_root / "config.toml")
+    monkeypatch.setattr(
+        presentation_config_module, "_PRESENTATION_CONFIG", forbidden_root / "presentation.toml"
+    )
+    monkeypatch.setattr(map_layers_module, "REPO_ROOT", forbidden_root)
+    monkeypatch.setattr(map_layers_module, "load_map_layers", read_map_layers)
+    monkeypatch.setattr(
+        source_selection_module, "registered_map_sources", select_registered_map_sources
+    )
+    monkeypatch.setattr(
+        "population_circles.infrastructure.geodata.dataset_registry._REGISTRY",
+        forbidden_root / "registry.toml",
+    )
+    terrain_roots: list[Path] = []
+
+    def fixture_terrain(
+        dataset: TerrainRaster,
+        view: Frame,
+        *,
+        root: Path,
+        include_below_sea_level: bool = False,
+    ) -> tuple[np.ndarray, tuple[float, float, float, float]]:
+        assert dataset.file(root).read_bytes() == b"terrain"
+        assert not include_below_sea_level
+        terrain_roots.append(root)
+        return np.zeros((2, 2, 4), dtype=np.uint8), view.horizon.bounds
+
+    monkeypatch.setattr(render_map_module, "prepare_terrain", fixture_terrain)
+    source = tmp_path / "circle result.json"
+    payload = document()
+    payload["provenance"]["dataset"] = "terrain-fixture"
+    source.write_text(json.dumps(payload), encoding="utf-8")
+    output = tmp_path / "rendered map.png"
+
+    render_map_use_case.render_file(
+        RenderMapFileRequest(source, output, PLATE_CARREE),
+        composition.render_map_collaborators(support_root, data_root),
+    )
+
+    assert output.read_bytes().startswith(PNG_MAGIC)
+    result = json.loads(output.with_suffix(".json").read_text(encoding="utf-8"))
+    assert "Fixture map credit" in result["render_metadata"]["Copyright"]
+    assert terrain_roots == [data_root]

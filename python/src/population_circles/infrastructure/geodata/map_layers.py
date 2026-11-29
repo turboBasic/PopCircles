@@ -20,8 +20,6 @@ from population_circles.infrastructure.geodata.dataset_registry import (
     TerrainRaster,
 )
 
-_COASTLINE_DATASET = coastline_dataset_key()
-
 
 class UnregisteredDatasetError(ValueError):
     def __init__(self, key: str) -> None:
@@ -240,8 +238,12 @@ def basemap(path: Path) -> BaseGeometry:
     return unary_union([shape(feature["geometry"]) for feature in features])
 
 
-def registered_coastline(registry: Registry) -> tuple[BaseGeometry, str]:
-    dataset = registry.datasets.get(coastline_dataset_key())
+def registered_coastline(
+    registry: Registry, support_root: Path | None = None
+) -> tuple[BaseGeometry, str]:
+    root = REPO_ROOT if support_root is None else support_root
+    key = coastline_dataset_key(support_root)
+    dataset = registry.datasets.get(key)
     if not isinstance(dataset, BoundaryVector):
-        raise UnregisteredDatasetError(coastline_dataset_key())
-    return basemap(dataset.file(REPO_ROOT)), dataset.attribution
+        raise UnregisteredDatasetError(key)
+    return basemap(dataset.file(root)), dataset.attribution
