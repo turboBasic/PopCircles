@@ -26,12 +26,12 @@ def isolated_config_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> It
     config_path.write_text(config_content, encoding="utf-8")
     monkeypatch.setattr(data_config, "_CONFIG_PATH", config_path)
     data_config._load_config.cache_clear()  # noqa: SLF001
-    coastline_dataset_key.cache_clear()
-    country_boundary_dataset_key.cache_clear()
+    data_config._coastline_dataset_key.cache_clear()  # noqa: SLF001
+    data_config._country_boundary_dataset_key.cache_clear()  # noqa: SLF001
     yield
     data_config._load_config.cache_clear()  # noqa: SLF001
-    coastline_dataset_key.cache_clear()
-    country_boundary_dataset_key.cache_clear()
+    data_config._coastline_dataset_key.cache_clear()  # noqa: SLF001
+    data_config._country_boundary_dataset_key.cache_clear()  # noqa: SLF001
 
 
 @pytest.mark.parametrize(
@@ -79,6 +79,24 @@ def test_config_selectors_keep_the_process_lifetime_value(tmp_path: Path) -> Non
     assert coastline_dataset_key() == "first"
     config.write_text('[defaults]\ncoastline_dataset = "second"\n', encoding="utf-8")
     assert coastline_dataset_key() == "first"
+
+
+def test_config_selectors_cache_each_support_root_independently(tmp_path: Path) -> None:
+    roots = (tmp_path / "first resources", tmp_path / "second resources")
+    expected = (("coastline-first", "boundary-first"), ("coastline-second", "boundary-second"))
+    for root, (coastline, boundary) in zip(roots, expected, strict=True):
+        config = root / "data" / "config.toml"
+        config.parent.mkdir(parents=True)
+        config.write_text(
+            f'[defaults]\ncoastline_dataset = "{coastline}"\n'
+            'country_combination = "default"\n'
+            "[combinations.default]\n"
+            f'boundary_source = "dataset:{boundary}"\n',
+            encoding="utf-8",
+        )
+
+    assert [coastline_dataset_key(root) for root in roots] == [pair[0] for pair in expected]
+    assert [country_boundary_dataset_key(root) for root in roots] == [pair[1] for pair in expected]
 
 
 @pytest.mark.parametrize(

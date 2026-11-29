@@ -6,10 +6,10 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-# Resolved from this file's own location, the same way `render_map.py` reaches the committed
-# basemap and for the same reason — the project is installed editable, so the checkout is beside
-# the package. FU-20 covers both of these together.
-REPO_ROOT = Path(__file__).resolve().parents[5]
+from population_circles.infrastructure.geodata.paths import REPO_ROOT
+
+__all__ = ["REPO_ROOT"]
+
 _REGISTRY = REPO_ROOT / "data" / "registry.toml"
 _SHA256_HEX_LENGTH = 64
 
@@ -178,5 +178,9 @@ def _parse(text: str) -> Registry:
 
 
 @functools.cache
-def load() -> Registry:
-    return _parse(_REGISTRY.read_text(encoding="utf-8"))
+def _load(registry_path: Path) -> Registry:
+    return _parse(registry_path.read_text(encoding="utf-8"))
+
+
+def load(support_root: Path = REPO_ROOT) -> Registry:
+    return _load((support_root / "data" / "registry.toml").resolve())
