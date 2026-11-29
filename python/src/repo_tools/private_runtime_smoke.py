@@ -156,6 +156,12 @@ def _stage_support(support_root: Path, boundary_text: str, *, use_existing: bool
         config,
         count=1,
     )
+    config = re.sub(
+        r'(?m)^coastline_dataset\s*=\s*"[^"]+"$',
+        'coastline_dataset = "coastline-1to110m"',
+        config,
+        count=1,
+    )
     config += (
         "\n[combinations.private-runtime-fixture]\n"
         f'population_source = "dataset:{_POPULATION_KEY}"\n'
