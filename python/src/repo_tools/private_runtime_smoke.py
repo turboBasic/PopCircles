@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import platform
 import re
 import shutil
@@ -41,7 +42,9 @@ def _fail(message: str) -> NoReturn:
     raise RuntimeError(message)
 
 
-def _network_isolation(command: list[str], profile: Path) -> list[str]:
+def _run_frozen(
+    command: list[str], *, profile: Path, root: Path, environment: dict[str, str]
+) -> None:
     if platform.system() == "Darwin":
         sandbox = Path("/usr/bin/sandbox-exec")
         if not sandbox.is_file():
@@ -50,12 +53,46 @@ def _network_isolation(command: list[str], profile: Path) -> list[str]:
             "(version 1)\n(deny network-outbound)\n(deny network-inbound)\n(allow default)\n",
             encoding="utf-8",
         )
-        return [str(sandbox), "-f", str(profile), *command]
+        subprocess.run(
+            [str(sandbox), "-f", str(profile), *command],
+            env=environment,
+            cwd=root,
+            check=True,
+        )
+        return
     if platform.system() == "Linux":
-        unshare = shutil.which("unshare")
-        if unshare is None:
-            _fail("Linux network isolation requires util-linux unshare")
-        return [unshare, "--user", "--map-root-user", "--net", "--", *command]
+        docker = shutil.which("docker")
+        if docker is None:
+            _fail("Linux network isolation requires Docker")
+        subprocess.run([docker, "pull", "ubuntu:24.04"], cwd=root, check=True)
+        container_command = [
+            "/smoke/" + Path(argument).relative_to(root).as_posix()
+            if Path(argument).is_absolute() and Path(argument).is_relative_to(root)
+            else argument
+            for argument in command
+        ]
+        subprocess.run(
+            [
+                docker,
+                "run",
+                "--rm",
+                "--network=none",
+                "--volume",
+                f"{root}:/smoke:rw",
+                "--workdir",
+                "/smoke",
+                "--env",
+                "HOME=/smoke/empty home",
+                "--env",
+                "PATH=/smoke/empty path",
+                "ubuntu:24.04",
+                *container_command,
+            ],
+            env=os.environ.copy(),
+            cwd=root,
+            check=True,
+        )
+        return
     _fail(f"network isolation is not configured for {platform.system()}")
 
 
@@ -203,8 +240,10 @@ def main() -> None:
         document = root / "published result.json"
         output = root / "rendered map.png"
         empty_path = root / "empty path"
+        empty_home = root / "empty home"
         sandbox_profile = root / "deny network.sb"
         empty_path.mkdir()
+        empty_home.mkdir()
         bundle.parent.mkdir(parents=True)
         shutil.copytree(_BUNDLE, bundle)
         _stage_support(support, boundary_text)
@@ -236,7 +275,7 @@ def main() -> None:
         }
         document.write_text(json.dumps(payload), encoding="utf-8")
         executable = bundle / "popcircles-python"
-        environment = {"HOME": str(root / "empty home"), "PATH": str(empty_path)}
+        environment = {"HOME": str(empty_home), "PATH": str(empty_path)}
         common = [
             str(executable),
             "--document",
@@ -246,24 +285,21 @@ def main() -> None:
             "--data-root",
             str(data_root),
         ]
-        subprocess.run(
-            _network_isolation([*common[:1], "coverage", *common[1:]], sandbox_profile),
-            env=environment,
-            cwd=root,
-            check=True,
+        _run_frozen(
+            [*common[:1], "coverage", *common[1:]],
+            profile=sandbox_profile,
+            root=root,
+            environment=environment,
         )
         updated = json.loads(document.read_text(encoding="utf-8"))
         territory_share = updated["result"].get("territory_share")
         if not isinstance(territory_share, (float, int)) or territory_share <= 0:
             _fail("coverage smoke did not add a positive territory_share")
-        subprocess.run(
-            _network_isolation(
-                [*common[:1], "render", *common[1:], "--output", str(output), "--no-coastlines"],
-                sandbox_profile,
-            ),
-            env=environment,
-            cwd=root,
-            check=True,
+        _run_frozen(
+            [*common[:1], "render", *common[1:], "--output", str(output), "--no-coastlines"],
+            profile=sandbox_profile,
+            root=root,
+            environment=environment,
         )
         if output.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
             _fail("render smoke output is not a PNG")
