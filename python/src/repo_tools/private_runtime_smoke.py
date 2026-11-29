@@ -83,6 +83,7 @@ def _run_frozen(
             cwd=working_directory,
             check=True,
         )
+        return
     if platform.system() == "Linux":
         docker = shutil.which("docker")
         if docker is None:
@@ -124,6 +125,7 @@ def _run_frozen(
             cwd=working_directory,
             check=True,
         )
+        return
     _fail(f"network isolation is not configured for {platform.system()}")
 
 
