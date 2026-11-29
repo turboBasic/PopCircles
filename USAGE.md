@@ -148,6 +148,36 @@ overlapping land once; country results use the selected feature. Values are betw
 with no measurable area omits the field. A runtime or required coverage failure fails the query without
 printing answer JSON. The published result stays one pretty-printed JSON document.
 
+Add `--map` to a supported search to save that coverage-enriched JSON and render its map in one run.
+For example, save both outputs to chosen paths:
+
+```sh
+popcircles most-populous --radius-km 1000 --map \
+  --output out/dhaka-circle.json --map-output out/dhaka-circle.png
+```
+
+Without overrides, the JSON filename comes from the query and effective grid: a world search uses names
+such as `most-populous-1000km-10arcmin.json` or `smallest-for-share-50-10arcmin.json`; a country search
+includes its resolved country ID and prepared resolution, such as
+`country-DE-smallest-for-share-50-r2.json`. The PNG uses the JSON filename with `.png`. The command
+prints the JSON document to stdout and reports the map path on stderr. It refuses to overwrite either
+destination and publishes the pair only after coverage and rendering succeed. A coverage or rendering
+failure exits without answer JSON. Existing destinations are left untouched.
+
+To render an existing circle result without running its search again, use `map`:
+
+```sh
+popcircles map --input out/dhaka-circle.json
+# out/dhaka-circle.png
+```
+
+The default PNG is beside the input with its filename stem and a `.png` extension; pass `--output` to
+choose another path. The command prints the PNG path on stdout. The input document is not changed, and
+an existing PNG is not overwritten. The renderer adds required territory coverage to its rendering
+copy. Both workflows use registered local map and boundary data only; fetch missing data explicitly
+with `popcircles data get` or `popcircles country fetch` as directed by the error. The CLI never opens
+an image viewer.
+
 **The examples below use a coarser map.** Each cell is 10 times wider and taller than a source cell, so
 the search runs faster but places the circle centre less precisely. For the half-world example, this
 coarser map gives the same radius as the full-resolution data. The `search` helper above explicitly
