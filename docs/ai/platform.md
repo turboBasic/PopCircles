@@ -68,6 +68,23 @@ start a fresh subagent and tell it to read the source persona and the workflow b
 - Introducing a new file type or framework updates `.editorconfig`, `.gitattributes` and
   `.gitignore` in the same change.
 
+### Private Python runtime package
+
+The installed Python component is a private PyInstaller one-directory bundle staged at
+`<prefix>/libexec/popcircles-python/popcircles-python`; it does not add a Python command under `bin/`.
+Stage its support resources at `<prefix>/share/popcircles/data/`, and keep user data outside the
+installation prefix. The runtime receives explicit `--support-root` and `--data-root` paths.
+
+Build on the target platform with `mise run package:python`. The reusable binary workflow packages
+Apple Silicon macOS 15 and x86-64 Ubuntu 24.04 (glibc 2.39) artifacts as
+`popcircles-python-<target-triple>.tar.gz` with a `.sha256` file beside each archive. These are the
+minimum target versions verified here; PyInstaller artifacts are not cross-compiled.
+
+Run `mise run smoke:python-runtime` after the package build. It checks the bundle inventory, relocates
+the prefix to a path with spaces, runs coverage and map rendering against a small registered boundary
+fixture, and checks the updated result document and PNG. The frozen process runs without Python tools on
+`PATH`, from outside the checkout, and with network access denied on both target operating systems.
+
 ## Large input data
 
 Store input datasets in `data/`, one directory per kind. Publish large datasets for fetching. Commit a

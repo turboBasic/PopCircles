@@ -85,6 +85,7 @@ Carree
 centerlines
 copdem
 DGED
+dylibs
 ENGL
 EPSG
 featurecla
@@ -93,6 +94,8 @@ grib
 IEEEFP
 IUGG
 libgdal
+libgeos
+libproj
 mbtiles
 Mollweide
 naturalearth
@@ -127,6 +130,7 @@ corasick
 darkred
 delenv
 dimgrey
+distpath
 edgecolor
 evenodd
 exag
@@ -137,8 +141,10 @@ flate
 fontsize
 geoms
 getbbox
+getgid
 getpid
 getpixel
+getuid
 gridlines
 hillshade
 horizontalalignment
@@ -149,11 +155,13 @@ Iptc
 Ivoire
 keepends
 libc
+libexec
 libtest
 linestrings
 lons
 mangen
 markersize
+matplotlibrc
 memmap
 miniz
 minmax
@@ -161,6 +169,8 @@ mlat
 mlon
 ndarray
 nocapture
+noconfirm
+onedir
 patheffects
 pread
 proptest
@@ -168,6 +178,7 @@ rint
 SEGS
 skia
 socketpair
+specpath
 splitmix
 textcoords
 thiserror
@@ -178,6 +189,7 @@ vmax
 vmin
 weezl
 wght
+workpath
 xfact
 xlim
 xoff
