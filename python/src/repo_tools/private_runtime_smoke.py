@@ -1,5 +1,6 @@
 import hashlib
 import json
+import platform
 import re
 import shutil
 import subprocess
@@ -38,6 +39,24 @@ _FIXTURE = {
 
 def _fail(message: str) -> NoReturn:
     raise RuntimeError(message)
+
+
+def _network_isolation(command: list[str], profile: Path) -> list[str]:
+    if platform.system() == "Darwin":
+        sandbox = Path("/usr/bin/sandbox-exec")
+        if not sandbox.is_file():
+            _fail("macOS network isolation requires /usr/bin/sandbox-exec")
+        profile.write_text(
+            "(version 1)\n(deny network-outbound)\n(deny network-inbound)\n(allow default)\n",
+            encoding="utf-8",
+        )
+        return [str(sandbox), "-f", str(profile), *command]
+    if platform.system() == "Linux":
+        unshare = shutil.which("unshare")
+        if unshare is None:
+            _fail("Linux network isolation requires util-linux unshare")
+        return [unshare, "--user", "--map-root-user", "--net", "--", *command]
+    _fail(f"network isolation is not configured for {platform.system()}")
 
 
 def _stage_support(support_root: Path, boundary_text: str) -> None:
@@ -184,6 +203,7 @@ def main() -> None:
         document = root / "published result.json"
         output = root / "rendered map.png"
         empty_path = root / "empty path"
+        sandbox_profile = root / "deny network.sb"
         empty_path.mkdir()
         bundle.parent.mkdir(parents=True)
         shutil.copytree(_BUNDLE, bundle)
@@ -227,14 +247,20 @@ def main() -> None:
             str(data_root),
         ]
         subprocess.run(
-            [*common[:1], "coverage", *common[1:]], env=environment, cwd=root, check=True
+            _network_isolation([*common[:1], "coverage", *common[1:]], sandbox_profile),
+            env=environment,
+            cwd=root,
+            check=True,
         )
         updated = json.loads(document.read_text(encoding="utf-8"))
         territory_share = updated["result"].get("territory_share")
         if not isinstance(territory_share, (float, int)) or territory_share <= 0:
             _fail("coverage smoke did not add a positive territory_share")
         subprocess.run(
-            [*common[:1], "render", *common[1:], "--output", str(output), "--no-coastlines"],
+            _network_isolation(
+                [*common[:1], "render", *common[1:], "--output", str(output), "--no-coastlines"],
+                sandbox_profile,
+            ),
             env=environment,
             cwd=root,
             check=True,
