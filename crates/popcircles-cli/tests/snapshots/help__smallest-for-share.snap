@@ -22,4 +22,7 @@ Options:
       --share <SHARE>            The share to reach, in whole percent. A hundred is everyone the table holds
       --spacing <SPACING>        Override the initial block side in cells, derived from each radius and the grid when omitted. Changes runtime only; the answer is the same at every spacing
       --ledger <LEDGER>          The JSON document every probe's maximum is recorded in. Defaults to `out/radii.json` in a checkout and under the user data root when installed
+      --map                      Render a map and save both the result document and image
+      --output <PATH>            Destination for the result JSON; defaults to a query-derived filename
+      --map-output <PATH>        Destination for the map PNG; defaults to the JSON filename with a `.png` extension
   -h, --help                     Print help

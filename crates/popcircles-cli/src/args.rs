@@ -95,6 +95,19 @@ pub(crate) struct SearchArgs {
     pub(crate) spacing: Option<NonZeroU32>,
 }
 
+#[derive(Args, Debug, Clone, Default)]
+pub(crate) struct MapOutputArgs {
+    /// Render a map and save both the result document and image.
+    #[arg(long)]
+    pub(crate) map: bool,
+    /// Destination for the result JSON; defaults to a query-derived filename.
+    #[arg(long, value_name = "PATH", requires = "map")]
+    pub(crate) output: Option<PathBuf>,
+    /// Destination for the map PNG; defaults to the JSON filename with a `.png` extension.
+    #[arg(long, value_name = "PATH", requires = "map")]
+    pub(crate) map_output: Option<PathBuf>,
+}
+
 /// A table that has already been built, named the way opening one needs: the grid it was declared over,
 /// where the cache sits, and an optional digest expectation.
 ///

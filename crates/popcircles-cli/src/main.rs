@@ -21,7 +21,8 @@ use std::time::Instant;
 
 use args::{
     CachedTableArgs, CountryTableArgs, DEFAULT_CACHE, DEFAULT_LEDGER, DatasetGridArgs, LedgerArgs,
-    LogArgs, SearchArgs, SweepArgs, TableArgs, WindowArgs, parse_radius, parse_share,
+    LogArgs, MapOutputArgs, SearchArgs, SweepArgs, TableArgs, WindowArgs, parse_radius,
+    parse_share,
 };
 use clap::{Parser, Subcommand};
 use commands::distance::distance_json;
@@ -125,6 +126,8 @@ enum Command {
         radius_km: RadiusKm,
         #[command(flatten)]
         search: SearchArgs,
+        #[command(flatten)]
+        map_output: MapOutputArgs,
     },
     /// The smallest circle whose population reaches a share of the table's own total.
     SmallestForShare {
@@ -137,6 +140,8 @@ enum Command {
         search: SearchArgs,
         #[command(flatten)]
         ledger: LedgerArgs,
+        #[command(flatten)]
+        map_output: MapOutputArgs,
     },
     /// The smallest circle for each of a range of shares, over one ledger.
     Sweep {
@@ -222,6 +227,8 @@ enum CountryCommand {
         /// Country-specific resume ledger. Defaults to `out/countries/<ID>.json`.
         #[arg(long)]
         ledger: Option<PathBuf>,
+        #[command(flatten)]
+        map_output: MapOutputArgs,
     },
     /// Sweep requested shares over selected countries, resuming one ledger per country.
     Sweep {
@@ -300,6 +307,7 @@ fn run(command: Command, config_path: Option<&std::path::Path>) -> Result<String
     );
     let command = user_data_defaults(command, &roots);
     let command = select_world_dataset(command, config_path)?;
+    let combined_map = combined_map_request(&command);
     prepare_world_search_table(&command, rebuild_invalid_world_cache)?;
     let needs_coverage = matches!(
         &command,
@@ -310,11 +318,62 @@ fn run(command: Command, config_path: Option<&std::path::Path>) -> Result<String
             }
     );
     let document = dispatch(command, config_path, &roots)?;
-    if needs_coverage {
-        coverage::enrich_document(&document, &roots.private_runtime(), &roots)
+    let document = if needs_coverage {
+        coverage::enrich_document(&document, &roots.private_runtime(), &roots)?
     } else {
-        Ok(document)
+        document
+    };
+    if let Some(request) = combined_map {
+        let map_path = commands::map::save_combined(
+            &document,
+            &request.stem,
+            request.output.as_deref(),
+            request.map_output.as_deref(),
+            &roots,
+        )?;
+        eprintln!("Map saved to {}", map_path.display());
     }
+    Ok(document)
+}
+
+struct CombinedMapRequest {
+    stem: String,
+    output: Option<PathBuf>,
+    map_output: Option<PathBuf>,
+}
+
+fn combined_map_request(command: &Command) -> Option<CombinedMapRequest> {
+    let (stem, options) = match command {
+        Command::MostPopulous {
+            radius_km,
+            map_output,
+            ..
+        } if map_output.map => (format!("most-populous-{}km", radius_km.km()), map_output),
+        Command::SmallestForShare {
+            share, map_output, ..
+        } if map_output.map => (
+            format!("smallest-for-share-{}", format_share_percent(*share)),
+            map_output,
+        ),
+        Command::Country {
+            command: CountryCommand::Smallest {
+                share, map_output, ..
+            },
+        } if map_output.map => (
+            format!("smallest-for-share-{}", format_share_percent(*share)),
+            map_output,
+        ),
+        _ => return None,
+    };
+    Some(CombinedMapRequest {
+        stem,
+        output: options.output.clone(),
+        map_output: options.map_output.clone(),
+    })
+}
+
+fn format_share_percent(share: Share) -> String {
+    format!("{:.0}", share.get() * 100.0)
 }
 
 fn prepare_world_search_table(command: &Command, rebuild_invalid: bool) -> Result<(), Failure> {
@@ -450,12 +509,14 @@ fn dispatch(
             cached,
             radius_km,
             search,
+            ..
         } => most_populous(&cached, radius_km, search),
         Command::SmallestForShare {
             cached,
             share,
             search,
             ledger,
+            ..
         } => smallest_for_share(&cached, share, search, &ledger),
         Command::Sweep {
             cached,
@@ -499,6 +560,7 @@ fn dispatch_country(
             table,
             search,
             ledger,
+            ..
         } => commands::country::smallest(
             config_path,
             &country,
@@ -544,6 +606,7 @@ fn select_world_dataset(
             mut cached,
             radius_km,
             search,
+            map_output,
         } => {
             cached.grid.dataset = Some(selected_population_dataset(
                 config_path,
@@ -553,6 +616,7 @@ fn select_world_dataset(
                 cached,
                 radius_km,
                 search,
+                map_output,
             }
         }
         Command::SmallestForShare {
@@ -560,6 +624,7 @@ fn select_world_dataset(
             share,
             search,
             ledger,
+            map_output,
         } => {
             cached.grid.dataset = Some(selected_population_dataset(
                 config_path,
@@ -570,6 +635,7 @@ fn select_world_dataset(
                 share,
                 search,
                 ledger,
+                map_output,
             }
         }
         Command::Sweep {

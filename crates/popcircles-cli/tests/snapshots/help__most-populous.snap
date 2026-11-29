@@ -21,4 +21,7 @@ Options:
       --digest <DIGEST>          Require this decoded-cells digest; otherwise use the cache header's digest
       --radius-km <RADIUS_KM>    The circle's ground radius: a great-circle arc on the sphere, never a distance in degrees
       --spacing <SPACING>        Override the initial block side in cells, derived from each radius and the grid when omitted. Changes runtime only; the answer is the same at every spacing
+      --map                      Render a map and save both the result document and image
+      --output <PATH>            Destination for the result JSON; defaults to a query-derived filename
+      --map-output <PATH>        Destination for the map PNG; defaults to the JSON filename with a `.png` extension
   -h, --help                     Print help
