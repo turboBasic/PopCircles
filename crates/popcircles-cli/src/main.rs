@@ -286,7 +286,20 @@ fn run(command: Command, config_path: Option<&std::path::Path>) -> Result<String
     let command = user_data_defaults(command, &roots);
     let command = select_world_dataset(command, config_path)?;
     prepare_world_search_table(&command, rebuild_invalid_world_cache)?;
-    dispatch(command, config_path, &roots)
+    let needs_coverage = matches!(
+        &command,
+        Command::MostPopulous { .. }
+            | Command::SmallestForShare { .. }
+            | Command::Country {
+                command: CountryCommand::Smallest { .. }
+            }
+    );
+    let document = dispatch(command, config_path, &roots)?;
+    if needs_coverage {
+        coverage::enrich_document(&document, &roots.private_runtime(), &roots)
+    } else {
+        Ok(document)
+    }
 }
 
 fn prepare_world_search_table(command: &Command, rebuild_invalid: bool) -> Result<(), Failure> {

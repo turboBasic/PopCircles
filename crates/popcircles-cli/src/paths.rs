@@ -44,13 +44,6 @@ impl RuntimePaths {
     }
 
     /// The frozen Python support executable, beside the installed support tree.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "task 2.2 wires this path into circle-query commands"
-        )
-    )]
     pub(crate) fn private_runtime(&self) -> PathBuf {
         if self.installed {
             return self
@@ -60,8 +53,8 @@ impl RuntimePaths {
                 .unwrap_or(&self.support_root)
                 .join("libexec/popcircles-python/popcircles-python");
         }
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../build/private-runtime/popcircles-python/popcircles-python")
+        self.support_root
+            .join("build/private-runtime/popcircles-python/popcircles-python")
     }
 
     pub(crate) fn registered_path(&self, path: &Path, fetched: bool) -> PathBuf {

@@ -41,6 +41,7 @@ expression: document
         "share": 0.1,
         "total": 102222.0
       },
+      "territory_share": 0.625,
       "tolerance_persons": 0.0
     },
     "country": {

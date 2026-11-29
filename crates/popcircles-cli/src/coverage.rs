@@ -7,13 +7,6 @@ use crate::failure::{EXIT_FAILURE, Failure};
 use crate::paths::RuntimePaths;
 
 /// Ask the private Python runtime to enrich one published result document.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "task 2.2 wires this helper to circle-query commands"
-    )
-)]
 pub(crate) fn enrich_document(
     document: &str,
     runtime: &Path,

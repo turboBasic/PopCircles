@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::Arc;
@@ -122,10 +123,12 @@ impl Fixture {
             .publish(&built, dataset)
             .expect("the cache publishes");
 
-        Self {
+        let fixture = Self {
             digest: built.digest,
             ..fixture
-        }
+        };
+        install_fake_coverage_runtime(&fixture, false);
+        fixture
     }
 
     fn cache_base(&self) -> PathBuf {
@@ -424,6 +427,48 @@ fn run_with(directory: &std::path::Path, flags: &[String], command: &str, rest: 
         .expect("the binary cargo just built runs")
 }
 
+fn install_fake_coverage_runtime(fixture: &Fixture, fail: bool) {
+    let runtime = fixture
+        .directory
+        .path()
+        .join("build/private-runtime/popcircles-python/popcircles-python");
+    write_fake_coverage_runtime(&runtime, fail);
+}
+
+fn write_fake_coverage_runtime(runtime: &std::path::Path, fail: bool) {
+    std::fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    let script = if fail {
+        "#!/bin/sh\necho injected coverage failure >&2\nexit 7\n"
+    } else {
+        r#"#!/bin/sh
+if [ "$1" != "coverage" ]; then exit 11; fi
+shift
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--document" ]; then document=$2; shift 2; else shift; fi
+done
+python3 - "$document" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+document = json.loads(path.read_text(encoding="utf-8"))
+result = document["result"]
+circle = result.get("circle", result)
+if circle.get("radius_km") != 0.0:
+    circle["territory_share"] = 0.625
+else:
+    circle.pop("territory_share", None)
+path.write_text(json.dumps(document, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+PY
+"#
+    };
+    std::fs::write(runtime, script).unwrap();
+    let mut permissions = std::fs::metadata(runtime).unwrap().permissions();
+    permissions.set_mode(0o755);
+    std::fs::set_permissions(runtime, permissions).unwrap();
+}
+
 /// What every success case asserts, and it is the whole of what running the binary adds over a unit test:
 /// stdout is exactly one JSON document, stderr is empty so stdout stays machine-readable, the exit code is
 /// zero, and `provenance.digest` names the table the fixture built.
@@ -490,7 +535,7 @@ fn every_circle_command_publishes_country_accounting_from_registered_inputs() {
 
     let smallest_args = ["--share", "10", "--ledger", "smallest.json"];
     let smallest = successful_document(&fixture.run_ok("smallest-for-share", &smallest_args));
-    assert_no_territory_share(&smallest["result"]["circle"]);
+    assert_eq!(smallest["result"]["circle"]["territory_share"], 0.625);
     assert!(smallest["result"]["circle"]["country_breakdown"].is_object());
     let warm = successful_document(&fixture.run_ok("smallest-for-share", &smallest_args));
     for field in ["radius_km", "centre", "population", "country_breakdown"] {
@@ -632,6 +677,65 @@ nodata = -3.402823e38
         "population-count-2020-30arcsec"
     );
     assert_eq!(rebuilt["provenance"]["dataset"], "alternate-population");
+}
+
+#[test]
+fn circle_searches_publish_coverage_enriched_world_and_country_answers() {
+    let fixture = Fixture::build();
+    install_fake_coverage_runtime(&fixture, false);
+
+    for (command, arguments, country) in [
+        ("most-populous", vec!["--radius-km", "1000"], false),
+        (
+            "smallest-for-share",
+            vec!["--share", "10", "--ledger", "coverage-ledger.json"],
+            false,
+        ),
+        (
+            "country smallest",
+            vec![
+                "--country",
+                "XX",
+                "--share",
+                "10",
+                "--ledger",
+                "country-coverage-ledger.json",
+            ],
+            true,
+        ),
+    ] {
+        let output = if country {
+            run_with(
+                fixture.directory.path(),
+                &["--log-level".to_owned(), "error".to_owned()],
+                command,
+                &arguments,
+            )
+        } else {
+            fixture.run_ok(command, &arguments)
+        };
+        let document = successful_document(&output);
+        let circle = document["result"]
+            .get("circle")
+            .unwrap_or(&document["result"]);
+        assert_eq!(circle["territory_share"], 0.625, "{document}");
+        assert!(output.stdout.ends_with(b"\n"), "{output:?}");
+        assert!(String::from_utf8_lossy(&output.stdout).contains("\n  \"result\""));
+    }
+}
+
+#[test]
+fn required_coverage_failure_leaves_world_query_stdout_empty() {
+    let fixture = Fixture::build();
+    install_fake_coverage_runtime(&fixture, true);
+
+    let output = fixture.run_ok("most-populous", &["--radius-km", "0"]);
+    assert_ne!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("injected coverage failure"),
+        "{output:?}"
+    );
 }
 
 fn assert_no_territory_share(result: &serde_json::Value) {
@@ -1375,7 +1479,7 @@ fn country_smallest_publishes_identity_and_refuses_a_mismatched_ledger() {
         "population-count-2020-30arcsec"
     );
     assert_eq!(document["result"]["decimation"], 1);
-    assert_no_territory_share(&document["result"]["circle"]);
+    assert_eq!(document["result"]["circle"]["territory_share"], 0.625);
     document["result"]["ledger"]["path"] = "shared-country.json".into();
     insta::assert_json_snapshot!("country-smallest-command", document);
 
@@ -3143,6 +3247,10 @@ impl InstalledCliFixture {
         std::fs::create_dir_all(&unrelated).unwrap();
         stage_support_tree(&prefix);
         std::fs::copy(env!("CARGO_BIN_EXE_popcircles"), &executable).unwrap();
+        write_fake_coverage_runtime(
+            &prefix.join("libexec/popcircles-python/popcircles-python"),
+            false,
+        );
         write_relocation_inputs(&data_root);
         let config = write_relocation_config(&data_root);
         Self {
