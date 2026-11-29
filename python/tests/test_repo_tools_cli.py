@@ -1,4 +1,5 @@
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,12 @@ from repo_tools import bench, benchmarking, cli, gallery_operations
 from repo_tools.release import trust as release_trust
 
 runner = CliRunner()
+
+
+def unstyled(output: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*m", "", output)
+
+
 CLI_USAGE_ERROR = 2
 COMPARE_ITERATIONS = 19
 COMPARE_SAMPLES = 4
@@ -35,9 +42,9 @@ def test_data_help_lists_get_and_dataset_option() -> None:
     get_help = runner.invoke(cli.app, ["data", "get", "--help"])
 
     assert data_help.exit_code == 0
-    assert "get" in data_help.stdout
+    assert "get" in unstyled(data_help.output)
     assert get_help.exit_code == 0
-    assert "--dataset" in get_help.stdout
+    assert "--dataset" in unstyled(get_help.output)
 
 
 def test_agent_help_lists_both_commands() -> None:
@@ -50,7 +57,7 @@ def test_trust_assets_help_lists_provenance_options() -> None:
     result = runner.invoke(cli.app, ["release", "trust", "assets", "--help"])
     assert result.exit_code == 0
     options = ("--directory", "--bundle", "--tag", "--commit")
-    assert all(option in result.stdout for option in options)
+    assert all(option in unstyled(result.output) for option in options)
 
 
 def test_bench_arguments_reach_existing_validation() -> None:
@@ -123,7 +130,7 @@ def test_compare_rejects_options_for_another_workload() -> None:
     )
 
     assert result.exit_code == CLI_USAGE_ERROR
-    assert "--width is not valid for synthetic" in result.output
+    assert "--width is not valid for synthetic" in unstyled(result.output)
 
 
 def test_compare_requires_the_selected_workload_options() -> None:
@@ -145,7 +152,7 @@ def test_compare_requires_the_selected_workload_options() -> None:
     )
 
     assert result.exit_code == CLI_USAGE_ERROR
-    assert "--width is required for this workload" in result.output
+    assert "--width is required for this workload" in unstyled(result.output)
 
 
 def test_revision_worker_uses_script_path_and_selected_worktree(
