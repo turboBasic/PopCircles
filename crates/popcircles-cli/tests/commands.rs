@@ -901,8 +901,9 @@ fn country_prepare_uses_configured_defaults_and_explicit_replacement() {
 }
 
 #[test]
-fn configured_country_combination_uses_prepared_identity_and_refuses_missing_or_mismatched_data() {
+fn configured_country_combination_prepares_local_sources_and_reuses_the_result() {
     let (fixture, _, flags, _, _, _) = country_prepare_fixture();
+    let flags = [flags, vec!["--log-level".to_owned(), "error".to_owned()]].concat();
     let query = [
         "--country",
         "AA",
@@ -913,32 +914,39 @@ fn configured_country_combination_uses_prepared_identity_and_refuses_missing_or_
         "--ledger",
         "configured-country.json",
     ];
-    let missing = run_with(fixture.directory.path(), &flags, "country smallest", &query);
-    assert_eq!(missing.status.code(), Some(3), "{missing:?}");
-    let missing_message = String::from_utf8_lossy(&missing.stderr);
-    assert!(missing_message.contains("country prepare"), "{missing:?}");
+    let cold = run_with(fixture.directory.path(), &flags, "country smallest", &query);
+    let cold = successful_document(&cold);
+    assert_eq!(cold["result"]["country"]["id"], "AA");
     assert!(
-        !fixture
+        cold["result"]["population_dataset"]
+            .as_str()
+            .unwrap()
+            .starts_with("file:"),
+        "{cold:?}"
+    );
+    assert_eq!(cold["result"]["decimation"], 2);
+    assert!(
+        fixture
             .directory
             .path()
             .join("out/local-preview/2/manifest.json")
             .exists()
     );
-
-    let prepared = run_with(fixture.directory.path(), &flags, "country prepare", &[]);
-    assert_eq!(prepared.status.code(), Some(0), "{prepared:?}");
-    let default = run_with(fixture.directory.path(), &flags, "country smallest", &query);
-    assert_eq!(default.status.code(), Some(0), "{default:?}");
-    let default: serde_json::Value = serde_json::from_slice(&default.stdout).unwrap();
-    assert_eq!(default["result"]["country"]["id"], "AA");
-    assert!(
-        default["result"]["population_dataset"]
-            .as_str()
-            .unwrap()
-            .starts_with("file:"),
-        "{default:?}"
-    );
-    assert_eq!(default["result"]["decimation"], 2);
+    let warm = successful_document(&run_with(
+        fixture.directory.path(),
+        &flags,
+        "country smallest",
+        &query,
+    ));
+    for field in ["country", "population_dataset", "decimation"] {
+        assert_eq!(cold["result"][field], warm["result"][field]);
+    }
+    for field in ["centre", "population", "radius_km", "target"] {
+        assert_eq!(
+            cold["result"]["circle"][field],
+            warm["result"]["circle"][field]
+        );
+    }
 
     let local_boundary = fixture
         .directory
@@ -956,7 +964,12 @@ fn configured_country_combination_uses_prepared_identity_and_refuses_missing_or_
             ),
     )
     .unwrap();
-    let flags = vec!["--config".to_owned(), config.display().to_string()];
+    let flags = vec![
+        "--config".to_owned(),
+        config.display().to_string(),
+        "--log-level".to_owned(),
+        "error".to_owned(),
+    ];
     let missing = run_with(fixture.directory.path(), &flags, "country smallest", &query);
     assert_eq!(missing.status.code(), Some(3), "{missing:?}");
     assert!(
@@ -970,6 +983,98 @@ fn configured_country_combination_uses_prepared_identity_and_refuses_missing_or_
         1,
         "{missing:?}"
     );
+}
+
+#[test]
+fn country_smallest_can_choose_a_centre_outside_the_selected_country() {
+    let fixture = Fixture::build();
+    let boundary = fixture
+        .directory
+        .path()
+        .join("data/boundaries/gisco-countries-2024-1m.geojson");
+    std::fs::write(
+        &boundary,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"CNTR_ID":"AA","NAME_ENGL":"Alpha"},"geometry":{"type":"MultiPolygon","coordinates":[[[[-76,-6],[-74,-6],[-74,-4],[-76,-4],[-76,-6]]],[[[84,-6],[86,-6],[86,-4],[84,-4],[84,-6]]]]}}]}"#,
+    )
+    .unwrap();
+    fixture.refresh_boundary_digest();
+
+    let output = run_with(
+        fixture.directory.path(),
+        &["--log-level".to_owned(), "error".to_owned()],
+        "country smallest",
+        &[
+            "--country",
+            "AA",
+            "--share",
+            "100",
+            "--ledger",
+            "outside.json",
+        ],
+    );
+    let document = successful_document(&output);
+    let centre_lon = document["result"]["circle"]["centre"]["lon"]
+        .as_f64()
+        .unwrap();
+    assert!(centre_lon > -74.0 && centre_lon < 84.0, "{document}");
+    assert_eq!(document["result"]["circle"]["population"], 686.0);
+    assert_eq!(document["result"]["circle"]["target"]["total"], 686.0);
+}
+
+#[test]
+fn country_smallest_does_not_fetch_missing_sources_implicitly() {
+    let fixture = Fixture::build();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let remote = format!("http://{}/prepared", listener.local_addr().unwrap());
+    let config_path = fixture.directory.path().join("data/config.toml");
+    let config = std::fs::read_to_string(&config_path).unwrap();
+    std::fs::write(
+        &config_path,
+        config.replace(
+            "local = \"out/countries/fixture/1\"",
+            &format!("local = \"out/countries/fixture/1\"\nremote = \"{remote}\""),
+        ),
+    )
+    .unwrap();
+    std::fs::remove_file(
+        fixture
+            .directory
+            .path()
+            .join("data/population/population-count-2020-30arcsec.tif"),
+    )
+    .unwrap();
+
+    let output = run_with(
+        fixture.directory.path(),
+        &["--log-level".to_owned(), "error".to_owned()],
+        "country smallest",
+        &[
+            "--country",
+            "XX",
+            "--share",
+            "10",
+            "--ledger",
+            "missing.json",
+        ],
+    );
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("popcircles country fetch"),
+        "{output:?}"
+    );
+    assert!(
+        !fixture
+            .directory
+            .path()
+            .join("out/countries/fixture/1/manifest.json")
+            .exists()
+    );
+    assert!(matches!(
+        listener.accept(),
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+    ));
 }
 
 #[test]
