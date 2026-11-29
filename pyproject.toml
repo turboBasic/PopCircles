@@ -95,6 +95,9 @@ ignore = [
 "python/src/repo_tools/private_runtime_packaging.py" = [
   "S603", # fixed system tools repair the bundle's Mach-O paths and ad-hoc signatures
 ]
+"python/src/repo_tools/private_runtime_smoke.py" = [
+  "S603", # the smoke harness launches the freshly built frozen executable with fixed arguments
+]
 "python/tests/*.py" = [
   "S101", # assert is how pytest asserts
 ]

@@ -76,6 +76,10 @@ description = "Build the private Python runtime in build/private-runtime"
 depends = ["deps"]
 run = "uv run --locked python -m repo_tools.private_runtime_packaging"
 
+[tasks."smoke:python-runtime"]
+description = "Verify the relocated private Python runtime on the current target"
+run = "uv run --locked python -m repo_tools.private_runtime_smoke"
+
 # Not in `lint` or `ci`: it writes a file and asserts nothing about it, the same reason the benchmarks
 # are out — not the network, since the basemap is committed and the suite draws complete figures.
 [tasks.render]

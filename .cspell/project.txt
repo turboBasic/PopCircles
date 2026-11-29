@@ -94,6 +94,7 @@ grib
 IEEEFP
 IUGG
 libgdal
+libgeos
 libproj
 mbtiles
 Mollweide
@@ -152,11 +153,13 @@ Iptc
 Ivoire
 keepends
 libc
+libexec
 libtest
 linestrings
 lons
 mangen
 markersize
+matplotlibrc
 memmap
 miniz
 minmax

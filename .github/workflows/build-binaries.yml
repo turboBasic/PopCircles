@@ -30,6 +30,9 @@ jobs:
       - name: Build the private Python runtime
         run: mise run package:python
 
+      - name: Smoke-test relocated coverage and rendering
+        run: mise run smoke:python-runtime
+
       - name: Run without a system Python on PATH
         run: |
           mkdir -p build/empty-path
