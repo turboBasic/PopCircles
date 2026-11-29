@@ -529,6 +529,55 @@ fn every_circle_command_publishes_country_accounting_from_registered_inputs() {
     );
 }
 
+#[test]
+fn world_searches_build_a_missing_local_table_and_reuse_it() {
+    let fixture = Fixture::build();
+    let cache = Cache::new(fixture.cache_base());
+    std::fs::remove_file(cache.header_path()).unwrap();
+    std::fs::remove_file(cache.payload_path()).unwrap();
+
+    let cold = successful_document(&fixture.run_ok("most-populous", &["--radius-km", "0"]));
+    assert_eq!(cold["provenance"]["digest"], hexadecimal(fixture.digest));
+    assert_eq!(
+        cold["provenance"]["dataset"],
+        "population-count-2020-30arcsec"
+    );
+    let header = std::fs::read(cache.header_path()).unwrap();
+    let payload = std::fs::read(cache.payload_path()).unwrap();
+
+    let warm = successful_document(&fixture.run_ok(
+        "smallest-for-share",
+        &["--share", "10", "--ledger", "auto-built-ledger.json"],
+    ));
+    assert_eq!(warm["provenance"]["digest"], cold["provenance"]["digest"]);
+    assert_eq!(std::fs::read(cache.header_path()).unwrap(), header);
+    assert_eq!(std::fs::read(cache.payload_path()).unwrap(), payload);
+}
+
+#[test]
+fn world_search_with_missing_raster_gives_download_guidance_without_answer_json() {
+    let fixture = Fixture::build();
+    let cache = Cache::new(fixture.cache_base());
+    std::fs::remove_file(cache.header_path()).unwrap();
+    std::fs::remove_file(cache.payload_path()).unwrap();
+    std::fs::remove_file(
+        fixture
+            .directory
+            .path()
+            .join("data/population/population-count-2020-30arcsec.tif"),
+    )
+    .unwrap();
+
+    let output = fixture.run_ok("most-populous", &["--radius-km", "0"]);
+    assert_ne!(output.status.code(), Some(0), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("popcircles data get --dataset population-count-2020-30arcsec"),
+        "{output:?}"
+    );
+}
+
 fn assert_no_territory_share(result: &serde_json::Value) {
     assert!(result.get("territory_share").is_none(), "{result}");
 }

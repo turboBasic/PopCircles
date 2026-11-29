@@ -32,6 +32,7 @@ use failure::{EXIT_FAILURE, Failure};
 use observe::StderrLog;
 use popcircles::geodesy::RadiusKm;
 use popcircles::smallest::Share;
+use popcircles::table::cache::Cache;
 
 /// Without an `about`, clap falls back to the description of the struct `Cli` flattens, and what a user
 /// read first was `LogArgs`'s reasoning, which this `about` is what closed.
@@ -278,7 +279,32 @@ fn run(command: Command, config_path: Option<&std::path::Path>) -> Result<String
     let roots = crate::paths::RuntimePaths::discover();
     let command = user_data_defaults(command, &roots);
     let command = select_world_dataset(command, config_path)?;
+    prepare_world_search_table(&command)?;
     dispatch(command, config_path, &roots)
+}
+
+fn prepare_world_search_table(command: &Command) -> Result<(), Failure> {
+    let (Command::MostPopulous { cached, .. } | Command::SmallestForShare { cached, .. }) = command
+    else {
+        return Ok(());
+    };
+    let cache = Cache::new(&cached.table.cache);
+    match commands::CachedTable::open(cached) {
+        Ok(_) => return Ok(()),
+        Err(error) if cache.header_path().exists() && cache.payload_path().exists() => {
+            return Err(error);
+        }
+        Err(_) => {}
+    }
+
+    let dataset = cached.grid.dataset.as_deref().ok_or_else(|| {
+        Failure::bad_input("a population dataset must be selected before building a search table")
+    })?;
+    log::info!(
+        "no valid table at {}; building one from local dataset `{dataset}`",
+        cached.table.cache.display()
+    );
+    build_table(dataset, cached.grid.grid, None, None, &cached.table).map(|_| ())
 }
 
 fn user_data_defaults(mut command: Command, roots: &crate::paths::RuntimePaths) -> Command {
