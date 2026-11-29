@@ -10,7 +10,8 @@ import repo_tools.release.artifacts as ra
 
 def write_checksum(path: Path) -> None:
     path.with_name(f"{path.name}.sha256").write_text(
-        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n", encoding="utf-8"
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  build/artifacts/{path.name}\n",
+        encoding="utf-8",
     )
 
 

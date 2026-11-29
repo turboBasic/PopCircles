@@ -60,7 +60,7 @@ def _verify_checksum(payload: Path, checksum: Path) -> None:
         expected, filename = fields
     except ValueError:
         refuse(f"malformed checksum for {payload.name}")
-    if filename.lstrip("*") != payload.name:
+    if Path(filename.lstrip("*")).name != payload.name:
         refuse(f"malformed checksum for {payload.name}")
     if expected != digest(payload):
         refuse(f"checksum mismatch for {payload.name}")
