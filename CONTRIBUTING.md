@@ -172,8 +172,23 @@ own with `gh workflow run agent-run.yml -f instruction='…'` when there is no i
 
 ## Releasing
 
-A release is a tag and the two binaries it attaches, from one workspace version and no registry; this is
-the sequence for cutting one.
+A release is a signed tag and a target-matched set of standalone binaries and complete installation
+archives from one workspace version, with no registry. The standalone binaries remain available for
+direct download; the archives combine each binary with the private runtime and installed support files.
+
+The initial targets and their verified floors are:
+
+| Target triple | Verified platform floor | Complete archive |
+| --- | --- | --- |
+| `aarch64-apple-darwin` | Apple Silicon macOS 15 | `popcircles-aarch64-apple-darwin.tar.gz` |
+| `x86_64-unknown-linux-gnu` | x86-64 Ubuntu 24.04, glibc 2.39 | `popcircles-x86_64-unknown-linux-gnu.tar.gz` |
+
+Each archive has a `.sha256` file and expands to `bin/popcircles`, the private Python runtime at
+`libexec/popcircles-python/`, and `share/popcircles/data/` containing only the registry, configuration,
+presentation settings, and committed coastline. Fetched rasters, prepared tables, caches, and user
+outputs stay outside the installation prefix. The smoke run extracts each archive under a relocated
+path with spaces, denies network access, and exercises installed search and map rendering on its native
+platform.
 
 The `v*` release and `data-v*` dataset tag namespaces are protected: creating, retargeting or deleting
 one requires the Repository Admin bypass. Future users granted that role inherit the same permission.
@@ -187,8 +202,8 @@ mise run release:smoke  # both build legs on demand, macOS included, publishing 
 Run it before cutting a tag, and after bumping a pinned toolchain. Nothing else in this repository ever
 compiles for `aarch64-apple-darwin` — `ci.yml` runs only on Linux — so
 without it the first macOS compile of a tree is the tag you are trying to ship. It builds the branch as
-`origin` has it, takes about as long as a release, and leaves a run page and its two artifacts behind:
-no tag, no Release. It runs the same build a tag runs — `.github/workflows/release-smoke.yml` and
+`origin` has it, takes about as long as a release, and leaves a run page with both complete target
+archives: no tag, no Release. It runs the same build a tag runs — `.github/workflows/release-smoke.yml` and
 `release.yml` call one `build-binaries.yml` — and neither the gate nor the publish job, which only a tag
 declares.
 
@@ -212,14 +227,14 @@ declares.
    succeed. The source gate refuses lightweight, nested, unsigned, untrusted or mismatched tags,
    existing releases (drafts included) and lookup errors before building.
    Historical unsigned tags remain unchanged and do not satisfy this prospective policy.
-3. Write the notes by hand, then publish. The workflow attaches five assets to a **draft** with an
-   empty body — the two binaries, their two checksums, and one `provenance.sigstore.json` bundle
-   attesting those four payloads — so nothing is visible to a fetcher until you say so. The notes have
+3. Write the notes by hand, then publish. The workflow attaches nine assets to a **draft** with an
+   empty body — each target's standalone binary, binary checksum, complete archive, and archive
+   checksum, plus one `provenance.sigstore.json` bundle attesting all eight payloads — so nothing is
+   available to a fetcher until you publish it. The notes have
    to say that `schema_version` is a contract across releases while a cache or a ledger may be
    invalidated by this one and rebuilt, and nothing can generate that from a commit range. Publish
-   only after you have downloaded all five draft assets and verified them against their bundle, with
-   the expected tag
-   and source commit. Run `mise run release:trust -- assets --directory DIR --bundle
+   only after you have downloaded all nine draft assets and verified them against their bundle, with
+   the expected tag and source commit. Run `mise run release:trust -- assets --directory DIR --bundle
    DIR/provenance.sigstore.json --tag vX.Y.Z --commit SHA` with
    `GH_REPO=turboBasic/PopCircles`. Publish only a draft whose run passed `authorize`
    and attestation, then `gh release edit vX.Y.Z --draft=false`.
@@ -238,9 +253,10 @@ When a run fails, inspect release state before retrying; a lookup error does not
 
 ### Verifying a downloaded release
 
-Each release includes a `.sha256` checksum beside each binary and a `provenance.sigstore.json` bundle.
-Verify a downloaded binary against the bundle to confirm that GitHub's release workflow produced it
-from the expected source commit.
+Each release includes eight payload files — a standalone binary, its `.sha256` checksum, a complete
+installation archive, and its checksum for each target — plus a `provenance.sigstore.json` bundle.
+Verify each payload against the bundle to confirm that GitHub's release workflow produced it from the
+expected source commit, then verify the archive checksum before extraction.
 
 Set `TAG` to the release tag and `COMMIT` to its source commit. To find the commit, inspect the tag's
 commit target, for example with `git ls-remote` and the annotated tag's peeled ref:
@@ -250,20 +266,31 @@ git ls-remote https://github.com/turboBasic/PopCircles.git \
   "refs/tags/$TAG" "refs/tags/$TAG^{}"
 ```
 
-The peeled `^{}` line is the commit. Download the matching binary and `provenance.sigstore.json`
-from the release, then verify them:
+The peeled `^{}` line is the commit. Download the release's eight payloads and
+`provenance.sigstore.json`. This loop verifies the binary, its checksum, the complete archive, and its
+checksum for both targets against the same source commit:
 
 ```sh
-gh attestation verify ./popcircles-aarch64-apple-darwin \
-  --repo turboBasic/PopCircles \
-  --signer-workflow turboBasic/PopCircles/.github/workflows/release.yml \
-  --source-ref "refs/tags/$TAG" \
-  --source-digest "$COMMIT" \
-  --bundle ./provenance.sigstore.json
+for payload in \
+  popcircles-aarch64-apple-darwin \
+  popcircles-aarch64-apple-darwin.sha256 \
+  popcircles-aarch64-apple-darwin.tar.gz \
+  popcircles-aarch64-apple-darwin.tar.gz.sha256 \
+  popcircles-x86_64-unknown-linux-gnu \
+  popcircles-x86_64-unknown-linux-gnu.sha256 \
+  popcircles-x86_64-unknown-linux-gnu.tar.gz \
+  popcircles-x86_64-unknown-linux-gnu.tar.gz.sha256; do
+  gh attestation verify "./$payload" \
+    --repo turboBasic/PopCircles \
+    --signer-workflow turboBasic/PopCircles/.github/workflows/release.yml \
+    --source-ref "refs/tags/$TAG" \
+    --source-digest "$COMMIT" \
+    --bundle ./provenance.sigstore.json || exit
+done
 ```
 
-Use the Linux binary when applicable. The same command verifies either `.sha256` file; pass the
-downloaded checksum file as the first argument.
+Before extracting an archive, check its checksum with `sha256sum -c` on Linux or
+`shasum -a 256 -c` on macOS, passing the matching `.sha256` file.
 
 ## The conventions
 
