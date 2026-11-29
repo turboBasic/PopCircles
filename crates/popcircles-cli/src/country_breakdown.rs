@@ -245,7 +245,7 @@ impl Prepared {
             );
         }
         let tallies = raster.finish();
-        let boundary_digest = boundary.sha256.clone().ok_or_else(|| {
+        let boundary_digest = boundary.metadata.sha256.clone().ok_or_else(|| {
             Failure::bad_input(format!(
                 "country boundary `{COUNTRY_BOUNDARY_DATASET}` has no registered digest"
             ))
@@ -263,7 +263,7 @@ impl Prepared {
             features,
             boundary_digest,
             boundary_revision: boundary.revision.clone().unwrap_or_default(),
-            attribution: boundary.attribution.clone().unwrap_or_default(),
+            attribution: boundary.metadata.attribution.clone().unwrap_or_default(),
         })
     }
 
@@ -451,8 +451,8 @@ fn resolve_country_inputs(
             boundary.path.clone(),
             id_field.to_owned(),
             boundaries::IsoCodeSource::registered_dataset(name),
-            boundary.sha256.clone(),
-            boundary.attribution.clone(),
+            boundary.metadata.sha256.clone(),
+            boundary.metadata.attribution.clone(),
         )
     } else {
         let path = combination

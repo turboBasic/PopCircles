@@ -239,7 +239,7 @@ pub(crate) fn fetch(
             let field = boundary.source_id_field.clone().ok_or_else(|| {
                 Failure::bad_input(format!("boundary dataset `{name}` has no source ID field"))
             })?;
-            (field, boundary.sha256.clone())
+            (field, boundary.metadata.sha256.clone())
         } else {
             let field = combination
                 .boundary_source_id_field
@@ -571,9 +571,10 @@ fn query_boundary_source(
             path: boundary.path.clone(),
             id_field: id_field.to_owned(),
             iso_code_source: boundaries::IsoCodeSource::registered_dataset(name),
-            registered_sha256: boundary.sha256.clone(),
+            registered_sha256: boundary.metadata.sha256.clone(),
             revision: boundary.revision.clone().unwrap_or_default(),
             attribution: boundary
+                .metadata
                 .attribution
                 .clone()
                 .or_else(|| combination.attribution.clone()),
