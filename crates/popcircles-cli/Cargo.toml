@@ -46,3 +46,5 @@ ureq.workspace = true
 # command runner is needed.
 [dev-dependencies]
 insta.workspace = true
+# The local HTTP fixture can send an actual TCP reset, distinct from a short response that closes cleanly.
+socket2 = "0.6"

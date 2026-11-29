@@ -19,6 +19,7 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use popcircles::geodesy::LatLon;
 use popcircles::grid::Grid;
@@ -2926,13 +2927,14 @@ impl InstalledCliFixture {
 }
 
 fn local_dataset_server(body: &[u8]) -> (String, JoinHandle<()>) {
-    local_dataset_response(200, body.to_vec(), body.len())
+    local_dataset_response(200, body.to_vec(), body.len(), false)
 }
 
 fn local_dataset_response(
     status: u16,
     body: Vec<u8>,
     declared_length: usize,
+    reset: bool,
 ) -> (String, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -2949,6 +2951,11 @@ fn local_dataset_response(
         let reason = if status == 200 { "OK" } else { "Not Found" };
         write!(stream, "HTTP/1.1 {status} {reason}\r\nContent-Length: {declared_length}\r\nConnection: close\r\n\r\n").unwrap();
         stream.write_all(&body).unwrap();
+        if reset {
+            socket2::SockRef::from(&stream)
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
+        }
     });
     (format!("http://{address}/fixture-data"), server)
 }
@@ -3024,6 +3031,7 @@ fn installed_data_get_does_not_publish_failed_or_unverified_transfers() {
         ("failed-status", 404, b"not found".as_slice(), 9, 9),
         ("length-mismatch", 200, b"short".as_slice(), 5, 8),
         ("checksum-mismatch", 200, b"wrong".as_slice(), 5, 5),
+        ("truncated", 200, b"part".as_slice(), 9, 9),
         ("interrupted", 200, b"part".as_slice(), 9, 9),
     ];
 
@@ -3036,7 +3044,8 @@ fn installed_data_get_does_not_publish_failed_or_unverified_transfers() {
         } else {
             hex::encode(Sha256::digest(body))
         };
-        let (url, server) = local_dataset_response(status, body.to_vec(), declared_length);
+        let (url, server) =
+            local_dataset_response(status, body.to_vec(), declared_length, key == "interrupted");
         let relative = format!("data/settlements/{key}.geojson");
         let registered = fixture.prefix.join("share/popcircles/data/registry.toml");
         let mut contents = std::fs::read_to_string(&registered).unwrap();
