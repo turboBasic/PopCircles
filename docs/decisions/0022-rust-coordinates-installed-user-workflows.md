@@ -10,7 +10,7 @@ tags: [adr, popcircles]
 
 ## Decision
 
-Rust coordinates installed-user search, data acquisition, territory coverage, and map workflows on Apple Silicon macOS and x86-64 Linux. Rust owns numeric population search and the library-owned published result document, which is the only contract between Rust and Python. Rust passes that document to private Python support for territory enrichment and rendering; Python does not call Rust back during these workflows. A required territory-coverage failure fails the command. Runtime discovery does not depend on Homebrew-specific paths or tools; the maintainer Gallery remains a separate Python-led workflow.
+Rust coordinates installed-user search, data acquisition, territory coverage, and map workflows on Apple Silicon macOS and x86-64 Linux. Numeric population search remains in Rust, and the Rust library owns its published result document, which is the only contract between Rust and Python. Rust passes that document to private Python support for territory enrichment and rendering; Python does not call Rust back during these workflows. A required territory-coverage failure fails the command. Runtime discovery does not depend on Homebrew-specific paths or tools; the maintainer Gallery remains a separate Python-led workflow.
 
 ## Context
 
@@ -38,7 +38,7 @@ The decision covers workflow ownership, not command syntax or runtime packaging.
 
 ## Consequences
 
-Installed-user sequencing and failure propagation belong to Rust. Python owns geometric territory coverage and map rendering; it consumes and returns published result documents and does not perform numeric search or inspect population rasters, search tables, or ledgers. Required coverage errors cannot be hidden as successful numeric answers. The maintainer Gallery may continue to coordinate Rust and Python from its development command.
+Installed-user sequencing and failure propagation belong to Rust. Python owns geometric territory coverage and map rendering: it enriches and returns the published result document for coverage, then consumes that document to render the map. It does not perform numeric search or inspect population rasters, search tables, or ledgers. Required coverage errors cannot be hidden as successful numeric answers. The maintainer Gallery may continue to coordinate Rust and Python from its development command.
 
 The private runtime must be discoverable without Homebrew-specific runtime paths. Reopen this ruling if the required Python support cannot be packaged for either initial platform while preserving that constraint.
 
