@@ -27,6 +27,8 @@ _TERRAIN_KEY = "private-runtime-terrain-fixture"
 _TERRAIN_PATH = "data/terrain/private-runtime-terrain-fixture.tif"
 _POPULATION_KEY = "private-runtime-population-fixture"
 _POPULATION_PATH = "data/population/private-runtime-population-fixture.tif"
+_COUNTRY_BOUNDARY_KEY = "gisco-countries-2024-1m"
+_COUNTRY_BOUNDARY_PATH = f"data/boundaries/{_COUNTRY_BOUNDARY_KEY}.geojson"
 _EARTH_RADIUS_KM = 6371.0088
 _FIXTURE = {
     "type": "FeatureCollection",
@@ -167,8 +169,30 @@ def _stage_support(support_root: Path, boundary_text: str, *, use_existing: bool
 
     digest = hashlib.sha256(boundary_text.encode()).hexdigest()
     registry_path = data / "registry.toml"
+    registry = registry_path.read_text(encoding="utf-8")
+    section = re.search(
+        rf"(?ms)(^\[datasets\.{re.escape(_COUNTRY_BOUNDARY_KEY)}\]\n)(.*?)(?=^\[|\Z)",
+        registry,
+    )
+    if section is None:
+        _fail(f"support registry has no {_COUNTRY_BOUNDARY_KEY} dataset")
+    boundary_row = section.group(2)
+    for key, value in (
+        ("bytes", str(len(boundary_text.encode()))),
+        ("sha256", f'"{digest}"'),
+        ("feature_count", "1"),
+    ):
+        boundary_row, count = re.subn(
+            rf"(?m)^{key}\s*=.*$",
+            f"{key} = {value}",
+            boundary_row,
+            count=1,
+        )
+        if count != 1:
+            _fail(f"support registry {_COUNTRY_BOUNDARY_KEY} row has no {key}")
+    registry = registry[: section.start(2)] + boundary_row + registry[section.end(2) :]
     registry_path.write_text(
-        registry_path.read_text(encoding="utf-8")
+        registry
         + f"""
 
 [datasets.{_BOUNDARY_KEY}]
@@ -256,6 +280,9 @@ def _stage_user_data(data_root: Path, support_root: Path, boundary_text: str) ->
     boundary = data_root / _BOUNDARY_PATH
     boundary.parent.mkdir(parents=True, exist_ok=True)
     boundary.write_text(boundary_text, encoding="utf-8")
+    country_boundary = data_root / _COUNTRY_BOUNDARY_PATH
+    country_boundary.parent.mkdir(parents=True, exist_ok=True)
+    country_boundary.write_text(boundary_text, encoding="utf-8")
     terrain_path = data_root / _TERRAIN_PATH
     terrain_path.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(
