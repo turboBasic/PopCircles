@@ -43,8 +43,16 @@ def _fail(message: str) -> NoReturn:
 
 
 def _run_frozen(
-    command: list[str], *, profile: Path, root: Path, environment: dict[str, str]
+    command: list[str],
+    *,
+    profile: Path,
+    root: Path,
+    environment: dict[str, str],
+    cwd: Path | None = None,
 ) -> None:
+    working_directory = cwd or root
+    if not working_directory.is_relative_to(root):
+        _fail("network-isolated smoke working directory must be inside its temporary root")
     if platform.system() == "Darwin":
         sandbox = Path("/usr/bin/sandbox-exec")
         if not sandbox.is_file():
@@ -56,7 +64,7 @@ def _run_frozen(
         subprocess.run(
             [str(sandbox), "-f", str(profile), *command],
             env=environment,
-            cwd=root,
+            cwd=working_directory,
             check=True,
         )
         return
@@ -71,6 +79,16 @@ def _run_frozen(
             else argument
             for argument in command
         ]
+        container_working_directory = Path("/smoke") / working_directory.relative_to(root)
+        forwarded_environment: list[str] = []
+        for name, value in environment.items():
+            host_path = Path(value)
+            container_value = (
+                (Path("/smoke") / host_path.relative_to(root)).as_posix()
+                if host_path.is_absolute() and host_path.is_relative_to(root)
+                else value
+            )
+            forwarded_environment.extend(["--env", f"{name}={container_value}"])
         subprocess.run(
             [
                 docker,
@@ -82,16 +100,13 @@ def _run_frozen(
                 "--volume",
                 f"{root}:/smoke:rw",
                 "--workdir",
-                "/smoke",
-                "--env",
-                "HOME=/smoke/empty home",
-                "--env",
-                "PATH=/smoke/empty path",
+                container_working_directory.as_posix(),
+                *forwarded_environment,
                 "ubuntu:24.04",
                 *container_command,
             ],
             env=os.environ.copy(),
-            cwd=root,
+            cwd=working_directory,
             check=True,
         )
         return
@@ -228,6 +243,47 @@ def _assert_bundle_inventory(bundle: Path) -> None:
         _fail("private runtime bundle contains a public Python command surface")
 
 
+def _smoke_installed_rust_map(
+    *,
+    prefix: Path,
+    root: Path,
+    fixture_document: Path,
+    profile: Path,
+    environment: dict[str, str],
+) -> None:
+    built_cli = _ROOT / "build/target/release/popcircles"
+    if not built_cli.is_file():
+        _fail("release Rust CLI is missing; run `mise run build`")
+    installed_cli = prefix / "bin/popcircles"
+    installed_cli.parent.mkdir(parents=True)
+    shutil.copy2(built_cli, installed_cli)
+
+    rust_input = root / "un-enriched Rust input.json"
+    shutil.copyfile(fixture_document, rust_input)
+    rust_output = root / "Rust rendered map.png"
+    unrelated = root / "unrelated working directory"
+    unrelated.mkdir()
+    _run_frozen(
+        [
+            str(installed_cli),
+            "--log-level",
+            "error",
+            "map",
+            "--input",
+            str(rust_input),
+            "--output",
+            str(rust_output),
+            "--no-coastlines",
+        ],
+        profile=profile,
+        root=root,
+        environment=environment,
+        cwd=unrelated,
+    )
+    if rust_output.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
+        _fail("installed Rust CLI map smoke output is not a PNG")
+
+
 def main() -> None:
     if not _BUNDLE.is_dir():
         _fail("private runtime bundle is missing; run `mise run package:python`")
@@ -238,7 +294,9 @@ def main() -> None:
         prefix = root / "relocated private installation with spaces"
         bundle = prefix / "libexec/popcircles-python"
         support = prefix / "share/popcircles"
-        data_root = root / "user data"
+        data_home = root / "user data home"
+        data_root = data_home / "popcircles"
+        fixture_document = root / "un-enriched fixture.json"
         document = root / "published result.json"
         output = root / "rendered map.png"
         empty_path = root / "empty path"
@@ -275,9 +333,15 @@ def main() -> None:
                 "share_of_total": 0.1,
             },
         }
-        document.write_text(json.dumps(payload), encoding="utf-8")
+        serialized_payload = json.dumps(payload)
+        fixture_document.write_text(serialized_payload, encoding="utf-8")
+        shutil.copyfile(fixture_document, document)
         executable = bundle / "popcircles-python"
-        environment = {"HOME": str(empty_home), "PATH": str(empty_path)}
+        environment = {
+            "HOME": str(empty_home),
+            "PATH": str(empty_path),
+            "XDG_DATA_HOME": str(data_home),
+        }
         common = [
             str(executable),
             "--document",
@@ -305,6 +369,14 @@ def main() -> None:
         )
         if output.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
             _fail("render smoke output is not a PNG")
+
+        _smoke_installed_rust_map(
+            prefix=prefix,
+            root=root,
+            fixture_document=fixture_document,
+            profile=sandbox_profile,
+            environment=environment,
+        )
 
 
 if __name__ == "__main__":
