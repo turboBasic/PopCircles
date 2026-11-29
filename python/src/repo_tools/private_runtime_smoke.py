@@ -215,7 +215,6 @@ source_url = "https://example.invalid/private-runtime-population-fixture-source"
 licence = "Test fixture"
 licence_url = "https://example.invalid/licence"
 attribution = "Fixture population"
-format = "GeoTIFF"
 width = 36
 height = 18
 origin_lat = 90.0
