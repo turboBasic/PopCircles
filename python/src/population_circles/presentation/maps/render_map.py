@@ -1,6 +1,7 @@
 import json
 import math
 from collections.abc import Callable, Sequence
+from pathlib import Path
 from typing import cast
 
 import matplotlib as mpl
@@ -436,6 +437,7 @@ def render(  # noqa: PLR0913 — distinct geometry and display inputs stay expli
     render_text: tuple[bool, bool] = (True, True),
     map_layers: MapLayers | None = None,
     title_label: str | None = None,
+    support_root: Path | None = None,
 ) -> Figure:
     if answer.country is not None and country_outline is None:
         raise _MissingCountryOutlineError
@@ -443,7 +445,9 @@ def render(  # noqa: PLR0913 — distinct geometry and display inputs stay expli
     centre = GeographicCoordinate(lat=circle.centre.lat, lon=circle.centre.lon)
     built = cap(centre, circle.radius_km, circle.earth_radius_km)
     if answer.country is not None:
-        country_outline, frame_settings = _country_map_display(answer.country.id, country_outline)
+        country_outline, frame_settings = _country_map_display(
+            answer.country.id, country_outline, support_root
+        )
     else:
         frame_settings = None
     view = (
@@ -517,11 +521,11 @@ def render(  # noqa: PLR0913 — distinct geometry and display inputs stay expli
 
 
 def _country_map_display(
-    country_id: str, outline: BaseGeometry | None
+    country_id: str, outline: BaseGeometry | None, support_root: Path | None = None
 ) -> tuple[BaseGeometry, CountryFrameSettings]:
     if outline is None:
         raise _MissingCountryOutlineError
-    config = load_presentation_config()
+    config = load_presentation_config(support_root)
     settings = config.country_maps.get(country_id)
     if not isinstance(settings, CountryMap):
         return outline, CountryFrameSettings(projection=config.default_projection)
@@ -540,7 +544,7 @@ def _country_map_display(
     )
 
 
-def render_prepared(prepared: PreparedMapRender) -> None:
+def render_prepared(prepared: PreparedMapRender, support_root: Path | None = None) -> None:
     map_layers = prepared.map_layers
     if not isinstance(map_layers, MapLayers):
         message = "prepared map layers must be MapLayers"
@@ -555,6 +559,7 @@ def render_prepared(prepared: PreparedMapRender) -> None:
         map_layers=map_layers,
         country_labels=prepared.country_labels,
         title_label=prepared.title_label,
+        support_root=support_root,
     )
     title = title_of(prepared.answer, prepared.title_label)
     copyright_text = map_metadata.copyright_of(

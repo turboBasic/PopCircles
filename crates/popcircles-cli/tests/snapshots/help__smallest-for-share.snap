@@ -16,10 +16,10 @@ Options:
       --origin-lon <ORIGIN_LON>  
       --lon-step <LON_STEP>      
       --lat-step <LAT_STEP>      
-      --cache <CACHE>            Both cache files are this path plus a suffix. Under `out/` by default, which is gitignored — a generated table is never committed [default: out/table]
+      --cache <CACHE>            Both cache files are this path plus a suffix. Defaults to `out/table` in a checkout and under the user data root when installed
       --decimate <DECIMATE>      Fold every k by k block of cells into one table cell. Must divide both grid dimensions [default: 1]
       --digest <DIGEST>          Require this decoded-cells digest; otherwise use the cache header's digest
       --share <SHARE>            The share to reach, in whole percent. A hundred is everyone the table holds
       --spacing <SPACING>        Override the initial block side in cells, derived from each radius and the grid when omitted. Changes runtime only; the answer is the same at every spacing
-      --ledger <LEDGER>          The JSON document every probe's maximum is recorded in. Under `out/` beside the cache, which is gitignored [default: out/radii.json]
+      --ledger <LEDGER>          The JSON document every probe's maximum is recorded in. Defaults to `out/radii.json` in a checkout and under the user data root when installed
   -h, --help                     Print help

@@ -107,6 +107,31 @@ def test_repository_root_is_the_checkout() -> None:
     assert Path(__file__).resolve().parents[2] == REPO_ROOT
 
 
+def test_registry_loads_each_support_root_independently(tmp_path: Path) -> None:
+    roots = (tmp_path / "first resources", tmp_path / "second resources")
+    keys = ("first-dataset", "second-dataset")
+    for root, key in zip(roots, keys, strict=True):
+        registry_path = root / "data" / "registry.toml"
+        registry_path.parent.mkdir(parents=True)
+        registry_path.write_text(
+            f"[datasets.{key}]\n"
+            'kind = "settlement-vector"\n'
+            f'path = "data/settlements/{key}.geojson"\n'
+            "bytes = 0\n"
+            f'sha256 = "{"0" * 64}"\n'
+            'source_url = "https://example.invalid/source"\n'
+            'licence = "Test"\n'
+            'licence_url = "https://example.invalid/licence"\n'
+            'attribution = ""\n',
+            encoding="utf-8",
+        )
+
+    assert [load(root).datasets.keys() for root in roots] == [
+        {"first-dataset"},
+        {"second-dataset"},
+    ]
+
+
 def test_every_key_is_its_paths_filename_stem() -> None:
     # The rule that makes a key, a file, a release asset and a heading in data/README.md one string.
     for key, dataset in load().datasets.items():

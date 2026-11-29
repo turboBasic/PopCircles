@@ -748,6 +748,7 @@ pub(crate) fn smallest(
     args: &CountryTableArgs,
     search: SearchArgs,
     ledger_path: Option<&Path>,
+    data_root: Option<&Path>,
 ) -> Result<String, Failure> {
     let mut prepared = load_selected_prepared(config_path, args)?;
     let feature = prepared.feature(selector)?.clone();
@@ -760,7 +761,13 @@ pub(crate) fn smallest(
             ))
         })?;
     let path = ledger_path.map_or_else(
-        || country_ledger_path(Path::new("out/countries"), feature.id.as_str()),
+        || {
+            let directory = data_root.map_or_else(
+                || Path::new("out/countries").to_path_buf(),
+                |root| root.join("out/countries"),
+            );
+            country_ledger_path(&directory, feature.id.as_str())
+        },
         Path::to_path_buf,
     );
     make_room_for(&path)?;

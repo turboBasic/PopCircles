@@ -16,6 +16,7 @@ use crate::args::GridValues;
 /// Relative to the working directory, which is where `out/table` and `out/radii.json` already resolve
 /// from.
 pub(crate) const REGISTRY_PATH: &str = "data/registry.toml";
+pub(crate) const CONFIG_PATH: &str = "data/config.toml";
 pub(crate) const COUNTRY_BOUNDARY_DATASET: &str = "gisco-countries-2024-1m";
 
 #[derive(Debug, thiserror::Error)]
@@ -90,6 +91,7 @@ enum Row {
 #[derive(Debug, Deserialize)]
 struct PopulationRaster {
     path: PathBuf,
+    fetch_url: Option<String>,
     sha256: Option<String>,
     attribution: Option<String>,
     width: u32,
@@ -110,6 +112,7 @@ struct PopulationRaster {
 #[derive(Debug, Deserialize)]
 pub(crate) struct BoundaryVector {
     pub(crate) path: PathBuf,
+    fetch_url: Option<String>,
     pub(crate) sha256: Option<String>,
     pub(crate) format: Option<String>,
     pub(crate) crs: Option<String>,
@@ -124,16 +127,19 @@ pub(crate) struct BoundaryVector {
 #[derive(Debug, Deserialize)]
 struct SettlementVector {
     path: PathBuf,
+    fetch_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct TerrainRaster {
     path: PathBuf,
+    fetch_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct MapContextVector {
     path: PathBuf,
+    fetch_url: Option<String>,
 }
 
 impl Row {
@@ -227,11 +233,43 @@ impl Registry {
     /// # Errors
     /// [`RegistryError::Read`] when the file is not there, and [`Self::parse`]'s grounds.
     pub(crate) fn load(path: &Path) -> Result<Self, RegistryError> {
-        let text = fs::read_to_string(path).map_err(|source| RegistryError::Read {
-            path: path.to_path_buf(),
+        let runtime = (path == Path::new(REGISTRY_PATH)).then(crate::paths::RuntimePaths::discover);
+        let source_path = runtime.as_ref().map_or_else(
+            || path.to_path_buf(),
+            crate::paths::RuntimePaths::registry_path,
+        );
+        Self::load_inner(&source_path, runtime.as_ref())
+    }
+
+    pub(crate) fn load_with_roots(
+        path: &Path,
+        roots: &crate::paths::RuntimePaths,
+    ) -> Result<Self, RegistryError> {
+        Self::load_inner(path, Some(roots))
+    }
+
+    fn load_inner(
+        source_path: &Path,
+        roots: Option<&crate::paths::RuntimePaths>,
+    ) -> Result<Self, RegistryError> {
+        let text = fs::read_to_string(source_path).map_err(|source| RegistryError::Read {
+            path: source_path.to_path_buf(),
             source,
         })?;
-        Self::parse(path, &text)
+        let mut registry = Self::parse(source_path, &text)?;
+        if let Some(roots) = roots {
+            for row in registry.datasets.values_mut() {
+                let (path, fetched) = match row {
+                    Row::PopulationRaster(row) => (&mut row.path, row.fetch_url.is_some()),
+                    Row::BoundaryVector(row) => (&mut row.path, row.fetch_url.is_some()),
+                    Row::SettlementVector(row) => (&mut row.path, row.fetch_url.is_some()),
+                    Row::TerrainRaster(row) => (&mut row.path, row.fetch_url.is_some()),
+                    Row::MapContextVector(row) => (&mut row.path, row.fetch_url.is_some()),
+                };
+                *path = roots.registered_path(path, fetched);
+            }
+        }
+        Ok(registry)
     }
 
     /// # Errors

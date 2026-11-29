@@ -7,9 +7,9 @@ use popcircles::grid::Grid;
 use popcircles::raster::{PixelType, RasterSpec};
 use serde::Deserialize;
 
-use crate::registry::{REGISTRY_PATH, Registry};
+use crate::registry::{CONFIG_PATH, Registry};
 
-pub(crate) const BUILTIN_CONFIG_PATH: &str = "data/config.toml";
+pub(crate) const BUILTIN_CONFIG_PATH: &str = CONFIG_PATH;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ConfigError {
@@ -112,23 +112,51 @@ pub(crate) struct Configuration {
 
 impl Configuration {
     pub(crate) fn load(user_path: Option<&Path>) -> Result<Self, ConfigError> {
-        Self::load_from_paths(
-            Path::new(BUILTIN_CONFIG_PATH),
-            Path::new(REGISTRY_PATH),
+        let roots = crate::paths::RuntimePaths::discover();
+        Self::load_with_roots(user_path, &roots)
+    }
+
+    pub(crate) fn load_with_roots(
+        user_path: Option<&Path>,
+        roots: &crate::paths::RuntimePaths,
+    ) -> Result<Self, ConfigError> {
+        Self::load_from_paths_with_registry(
+            &roots.config_path(),
+            &roots.registry_path(),
             user_path,
+            Some(&roots.data_root),
+            Some(roots),
         )
     }
 
+    #[cfg(test)]
     fn load_from_paths(
         builtin_path: &Path,
         registry_path: &Path,
         user_path: Option<&Path>,
     ) -> Result<Self, ConfigError> {
-        let registry = Registry::load(registry_path).map_err(|error| ConfigError::Invalid {
+        Self::load_from_paths_with_registry(builtin_path, registry_path, user_path, None, None)
+    }
+
+    fn load_from_paths_with_registry(
+        builtin_path: &Path,
+        registry_path: &Path,
+        user_path: Option<&Path>,
+        data_root: Option<&Path>,
+        roots: Option<&crate::paths::RuntimePaths>,
+    ) -> Result<Self, ConfigError> {
+        let registry_result = roots.map_or_else(
+            || Registry::load(registry_path),
+            |roots| Registry::load_with_roots(registry_path, roots),
+        );
+        let registry = registry_result.map_err(|error| ConfigError::Invalid {
             path: registry_path.to_path_buf(),
             message: error.to_string(),
         })?;
         let mut base = read_document(builtin_path)?;
+        if let Some(data_root) = data_root {
+            resolve_builtin_locations(&mut base, data_root);
+        }
         validate_complete(&base, builtin_path, &registry)?;
         if let Some(path) = user_path {
             let overlay = read_document(path)?;
@@ -236,6 +264,18 @@ impl Configuration {
             ));
         }
         Ok((combination, resolution))
+    }
+}
+
+fn resolve_builtin_locations(document: &mut Document, data_root: &Path) {
+    for location in document
+        .combinations
+        .values_mut()
+        .flat_map(|combination| combination.resolutions.values_mut())
+    {
+        if let Some(path) = &location.local {
+            location.local = Some(data_root.join(path));
+        }
     }
 }
 
@@ -651,6 +691,7 @@ fn invalid(path: &Path, message: impl Into<String>) -> ConfigError {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::registry::REGISTRY_PATH;
 
     fn registry() -> Registry {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -715,6 +756,58 @@ mod tests {
         assert_eq!(gadm.boundary_source_id_field.as_deref(), Some("GID_0"));
         assert_eq!(gadm.resolutions.keys().copied().collect::<Vec<_>>(), [1, 2]);
         assert_eq!(resolution, 2);
+    }
+
+    #[test]
+    fn installed_configuration_uses_support_and_user_data_roots_with_spaces() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let temporary = tempfile::tempdir().expect("temporary root is created");
+        let support_root = temporary.path().join("installed support");
+        let data_root = temporary.path().join("user data");
+        std::fs::create_dir_all(support_root.join("data/boundaries"))
+            .expect("support tree is created");
+        std::fs::copy(source.join(CONFIG_PATH), support_root.join(CONFIG_PATH))
+            .expect("built-in config is staged");
+        std::fs::copy(
+            source.join(crate::registry::REGISTRY_PATH),
+            support_root.join(crate::registry::REGISTRY_PATH),
+        )
+        .expect("registry is staged");
+        let roots = crate::paths::RuntimePaths {
+            support_root: support_root.clone(),
+            data_root: data_root.clone(),
+            installed: true,
+        };
+
+        let config = Configuration::load_with_roots(None, &roots)
+            .expect("staged built-in configuration loads outside the checkout");
+        let (combination, _) = config
+            .combination(None, None)
+            .expect("default combination resolves");
+        assert_eq!(
+            combination.resolutions[&2].local.as_deref(),
+            Some(
+                data_root
+                    .join("out/countries/gpw-2020-gisco-2024/2")
+                    .as_path()
+            )
+        );
+        let registry = Registry::load_with_roots(&roots.registry_path(), &roots)
+            .expect("staged registry loads");
+        assert_eq!(
+            registry
+                .boundary("coastline-1to110m")
+                .expect("packaged boundary is registered")
+                .path,
+            support_root.join("data/boundaries/coastline-1to110m.geojson")
+        );
+        assert_eq!(
+            registry
+                .raster("population-count-2020-30arcsec")
+                .expect("fetched population raster is registered")
+                .raster,
+            data_root.join("data/population/population-count-2020-30arcsec.tif")
+        );
     }
 
     #[test]

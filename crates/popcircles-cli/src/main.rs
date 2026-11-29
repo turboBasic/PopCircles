@@ -5,6 +5,7 @@ mod config;
 mod country_breakdown;
 mod failure;
 mod observe;
+mod paths;
 #[expect(
     dead_code,
     reason = "#220 preparation and #221 fetched combinations consume this shared format"
@@ -18,8 +19,8 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use args::{
-    CachedTableArgs, CountryTableArgs, DatasetGridArgs, LedgerArgs, LogArgs, SearchArgs, SweepArgs,
-    TableArgs, WindowArgs, parse_radius, parse_share,
+    CachedTableArgs, CountryTableArgs, DEFAULT_CACHE, DEFAULT_LEDGER, DatasetGridArgs, LedgerArgs,
+    LogArgs, SearchArgs, SweepArgs, TableArgs, WindowArgs, parse_radius, parse_share,
 };
 use clap::{Parser, Subcommand};
 use commands::distance::distance_json;
@@ -201,8 +202,13 @@ enum CountryCommand {
         table: CountryTableArgs,
         #[command(flatten)]
         search: SearchArgs,
-        /// Directory for country-specific resume ledgers.
-        #[arg(long, default_value = "out/countries")]
+        /// Directory for country-specific resume ledgers. Defaults to `out/countries` in a checkout
+        /// and under the user data root when installed.
+        #[arg(
+            long,
+            default_value = "__popcircles_default_country_ledgers__",
+            hide_default_value = true
+        )]
         ledger_dir: PathBuf,
     },
 }
@@ -254,11 +260,60 @@ fn main() -> ExitCode {
 }
 
 fn run(command: Command, config_path: Option<&std::path::Path>) -> Result<String, Failure> {
+    let roots = crate::paths::RuntimePaths::discover();
+    let command = user_data_defaults(command, &roots);
     let command = select_world_dataset(command, config_path)?;
-    dispatch(command, config_path)
+    dispatch(command, config_path, &roots)
 }
 
-fn dispatch(command: Command, config_path: Option<&std::path::Path>) -> Result<String, Failure> {
+fn user_data_defaults(mut command: Command, roots: &crate::paths::RuntimePaths) -> Command {
+    let resolve = |path: &mut PathBuf, sentinel: &str, default: &str| {
+        if path == std::path::Path::new(sentinel) {
+            *path = if roots.installed {
+                roots.data_root.join(default)
+            } else {
+                PathBuf::from(default)
+            };
+        }
+    };
+    match &mut command {
+        Command::Table {
+            command:
+                TableCommand::Build { table, .. }
+                | TableCommand::Query {
+                    cached: CachedTableArgs { table, .. },
+                    ..
+                },
+        } => resolve(&mut table.cache, DEFAULT_CACHE, "out/table"),
+        Command::PopulationAt { cached, .. }
+        | Command::MostPopulous { cached, .. }
+        | Command::SmallestForShare { cached, .. }
+        | Command::Sweep { cached, .. } => {
+            resolve(&mut cached.table.cache, DEFAULT_CACHE, "out/table");
+        }
+        Command::Country {
+            command: CountryCommand::Sweep { ledger_dir, .. },
+        } => resolve(
+            ledger_dir,
+            "__popcircles_default_country_ledgers__",
+            "out/countries",
+        ),
+        _ => {}
+    }
+    match &mut command {
+        Command::SmallestForShare { ledger, .. } | Command::Sweep { ledger, .. } => {
+            resolve(&mut ledger.ledger, DEFAULT_LEDGER, "out/radii.json");
+        }
+        _ => {}
+    }
+    command
+}
+
+fn dispatch(
+    command: Command,
+    config_path: Option<&std::path::Path>,
+    roots: &crate::paths::RuntimePaths,
+) -> Result<String, Failure> {
     match command {
         Command::Distance {
             from_lat,
@@ -272,7 +327,7 @@ fn dispatch(command: Command, config_path: Option<&std::path::Path>) -> Result<S
         Command::Grid {
             command: GridCommand::Describe { grid },
         } => describe_grid(&grid),
-        Command::Country { command } => dispatch_country(command, config_path),
+        Command::Country { command } => dispatch_country(command, config_path, roots),
         Command::Table {
             command:
                 TableCommand::Build {
@@ -318,6 +373,7 @@ fn dispatch(command: Command, config_path: Option<&std::path::Path>) -> Result<S
 fn dispatch_country(
     command: CountryCommand,
     config_path: Option<&std::path::Path>,
+    roots: &crate::paths::RuntimePaths,
 ) -> Result<String, Failure> {
     match command {
         CountryCommand::List {
@@ -348,6 +404,7 @@ fn dispatch_country(
             &table,
             search,
             ledger.as_deref(),
+            roots.installed.then_some(roots.data_root.as_path()),
         ),
         CountryCommand::Sweep {
             countries,
@@ -477,6 +534,43 @@ mod tests {
             "--digest",
             "0x1",
         ]
+    }
+
+    #[test]
+    fn installed_cache_default_moves_to_user_data_but_explicit_relative_path_does_not() {
+        let roots = crate::paths::RuntimePaths {
+            support_root: PathBuf::from("/prefix/share/popcircles"),
+            data_root: PathBuf::from("/user data/popcircles"),
+            installed: true,
+        };
+        let command = |cache: &str| Command::Table {
+            command: TableCommand::Build {
+                dataset: None,
+                grid: args::GridArgs::default(),
+                nodata: None,
+                epsg: None,
+                table: TableArgs {
+                    cache: PathBuf::from(cache),
+                    decimate: 1,
+                },
+            },
+        };
+
+        let Command::Table {
+            command: TableCommand::Build { table, .. },
+        } = user_data_defaults(command(DEFAULT_CACHE), &roots)
+        else {
+            unreachable!("the table build command remains selected")
+        };
+        assert_eq!(table.cache, roots.data_root.join("out/table"));
+
+        let Command::Table {
+            command: TableCommand::Build { table, .. },
+        } = user_data_defaults(command("out/table"), &roots)
+        else {
+            unreachable!("the table build command remains selected")
+        };
+        assert_eq!(table.cache, PathBuf::from("out/table"));
     }
 
     #[test]

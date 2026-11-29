@@ -16,6 +16,7 @@ from population_circles.application.use_cases.render_map import (
     LoadedMapLayers,
     MapBoundaries,
     MapRenderPreferences,
+    PreparedMapRender,
     RenderMapCollaborators,
 )
 from population_circles.application.use_cases.territory_coverage import enrich_document
@@ -29,6 +30,7 @@ from population_circles.infrastructure.geodata.country_boundaries import (
     load_map_boundaries,
 )
 from population_circles.infrastructure.geodata.dataset_registry import load
+from population_circles.infrastructure.geodata.paths import REPO_ROOT
 from population_circles.presentation.gallery import (
     output as gallery_output,
     page_data as gallery_page_data,
@@ -40,11 +42,22 @@ from population_circles.presentation.maps.presentation_config import (
 )
 
 
-def render_map_collaborators() -> RenderMapCollaborators:
-    registry = load()
+def render_map_collaborators(
+    support_root: Path | None = None, data_root: Path | None = None
+) -> RenderMapCollaborators:
+    registry = load() if support_root is None else load(support_root)
 
     def load_render_boundaries(answer: Answer) -> MapBoundaries:
-        boundaries = load_map_boundaries(answer, registry)
+        if support_root is None:
+            boundaries = (
+                load_map_boundaries(answer, registry)
+                if data_root is None
+                else load_map_boundaries(answer, registry, data_root)
+            )
+        else:
+            boundaries = load_map_boundaries(
+                answer, registry, data_root or REPO_ROOT, support_root=support_root
+            )
         names = boundaries.names if isinstance(boundaries, CountryBoundaries) else {}
         return MapBoundaries(boundaries, names)
 
@@ -52,37 +65,73 @@ def render_map_collaborators() -> RenderMapCollaborators:
         return json.loads(path.read_text(encoding="utf-8"))
 
     def load_layers(answer: Answer, country_outline: BaseGeometry | None) -> LoadedMapLayers:
-        sources = source_selection.registered_map_sources(
-            registry, answer.country.id if answer.country is not None else None
+        country_id = answer.country.id if answer.country is not None else None
+        sources = (
+            source_selection.registered_map_sources(registry, country_id)
+            if support_root is None
+            else source_selection.registered_map_sources(registry, country_id, support_root)
         )
-        return LoadedMapLayers(
-            map_data.load_map_layers(sources, country_outline=country_outline),
-            sources.attributions,
+        layers = (
+            map_data.load_map_layers(sources, country_outline=country_outline)
+            if data_root is None
+            else map_data.load_map_layers(sources, data_root, country_outline=country_outline)
         )
+        return LoadedMapLayers(layers, sources.attributions)
 
     def load_preferences(path: Path) -> MapRenderPreferences:
-        presentation = load_presentation_config()
+        presentation = (
+            load_presentation_config()
+            if support_root is None
+            else load_presentation_config(support_root)
+        )
         return MapRenderPreferences(
             (presentation.map_text.render_title, presentation.map_text.render_description),
             presentation.map_titles.get(path.stem),
         )
 
+    def load_coastline() -> tuple[BaseGeometry, str]:
+        return (
+            map_data.registered_coastline(registry)
+            if support_root is None
+            else map_data.registered_coastline(registry, support_root)
+        )
+
+    def render_prepared(prepared: PreparedMapRender) -> None:
+        if support_root is None:
+            render_map.render_prepared(prepared)
+        else:
+            render_map.render_prepared(prepared, support_root)
+
     return RenderMapCollaborators(
         load_document=load_document,
         load_boundaries=load_render_boundaries,
-        load_coastline=lambda: map_data.registered_coastline(registry),
+        load_coastline=load_coastline,
         citation=lambda key: map_data.citation(registry, key),
         load_layers=load_layers,
         load_preferences=load_preferences,
-        render_prepared=render_map.render_prepared,
+        render_prepared=render_prepared,
     )
 
 
-def circle_result_collaborators() -> CircleResultCollaborators:
-    registry = load()
+def circle_result_collaborators(
+    support_root: Path | None = None, data_root: Path | None = None
+) -> CircleResultCollaborators:
+    registry = load() if support_root is None else load(support_root)
+
+    def load_boundaries(answer: Answer) -> dict[str, BaseGeometry]:
+        if support_root is None:
+            return (
+                load_map_boundaries(answer, registry)
+                if data_root is None
+                else load_map_boundaries(answer, registry, data_root)
+            )
+        return load_map_boundaries(
+            answer, registry, data_root or REPO_ROOT, support_root=support_root
+        )
+
     return CircleResultCollaborators(
         run_population_command=popcircles_cli.invoke_popcircles_cli,
-        load_boundaries=lambda answer: load_map_boundaries(answer, registry),
+        load_boundaries=load_boundaries,
         publish_file=write_bytes_atomically,
     )
 
