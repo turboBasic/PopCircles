@@ -276,7 +276,20 @@ def _stage_user_data(data_root: Path, support_root: Path, boundary_text: str) ->
         dataset = registry["datasets"][key]
         path = data_root / dataset["path"]
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('{"type":"FeatureCollection","features":[]}\n', encoding="utf-8")
+        if key == sources["places"]:
+            places = {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"NAME": "Fixture Town", "ADM0NAME": "Fixture"},
+                        "geometry": {"type": "Point", "coordinates": [0.0, 0.0]},
+                    }
+                ],
+            }
+            path.write_text(json.dumps(places) + "\n", encoding="utf-8")
+        else:
+            path.write_text('{"type":"FeatureCollection","features":[]}\n', encoding="utf-8")
     boundary = data_root / _BOUNDARY_PATH
     boundary.parent.mkdir(parents=True, exist_ok=True)
     boundary.write_text(boundary_text, encoding="utf-8")
