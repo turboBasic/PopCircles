@@ -194,9 +194,10 @@ pub(crate) fn fetch(
     combination_id: Option<&str>,
     resolution: Option<u32>,
     replace: bool,
+    roots: &crate::paths::RuntimePaths,
 ) -> Result<String, Failure> {
-    let config =
-        Configuration::load(config_path).map_err(|error| Failure::bad_input(error.to_string()))?;
+    let config = Configuration::load_with_roots(config_path, roots)
+        .map_err(|error| Failure::bad_input(error.to_string()))?;
     let (combination, resolution) = config
         .combination(combination_id, resolution)
         .map_err(|error| Failure::bad_input(error.to_string()))?;
@@ -214,8 +215,8 @@ pub(crate) fn fetch(
         ))
     })?;
     validate_remote(remote)?;
-    let registry =
-        Registry::load(Path::new(REGISTRY_PATH)).map_err(|error| Failure::registry(&error))?;
+    let registry = Registry::load_with_roots(&roots.registry_path(), roots)
+        .map_err(|error| Failure::registry(&error))?;
     let population = if let Some(name) = combination.population_source.strip_prefix("dataset:") {
         let dataset = registry
             .raster(name)

@@ -1,29 +1,168 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path};
 
+use serde::Deserialize;
 use tempfile::Builder;
 
-use crate::commands::country::download_file;
+use crate::commands::country::{self, download_file};
+use crate::config::Configuration;
 use crate::failure::Failure;
 use crate::paths::RuntimePaths;
-use crate::prepared::fingerprint_file;
+use crate::prepared::{PreparedManifest, fingerprint_file};
 use crate::registry::Registry;
 
 #[allow(
     clippy::too_many_lines,
     reason = "metadata validation, staging and atomic publication form one download transaction"
 )]
-pub(crate) fn get(roots: &RuntimePaths, dataset: &str) -> Result<String, Failure> {
+pub(crate) fn get(roots: &RuntimePaths, dataset: Option<&str>) -> Result<String, Failure> {
     let registry = Registry::load_with_roots(&roots.registry_path(), roots)
         .map_err(|error| Failure::registry(&error))?;
+    if let Some(dataset) = dataset {
+        return get_registered(roots, &registry, dataset);
+    }
+
+    let configuration = Configuration::load_with_roots(None, roots)
+        .map_err(|error| Failure::bad_input(error.to_string()))?;
+    let (combination, resolution) = configuration
+        .combination(None, None)
+        .map_err(|error| Failure::bad_input(error.to_string()))?;
+    let selection = default_selection(roots, &configuration, &registry)?;
+    let mut datasets = Vec::with_capacity(selection.len());
+    for dataset in &selection {
+        let report = get_registered(roots, &registry, dataset)?;
+        datasets.push(
+            serde_json::from_str::<serde_json::Value>(&report)
+                .map_err(|error| Failure::bad_input(error.to_string()))?,
+        );
+    }
+    let country_bundle =
+        country::fetch(None, Some(&combination.id), Some(resolution), false, roots)?;
+    let bundle_directory = combination.resolutions[&resolution]
+        .local
+        .as_deref()
+        .ok_or_else(|| Failure::bad_input("default country bundle has no install directory"))?;
+    let manifest_path = bundle_directory.join("manifest.json");
+    let manifest_bytes = fs::read(&manifest_path).map_err(|error| {
+        Failure::bad_input(format!(
+            "could not read the installed country bundle manifest: {error}"
+        ))
+    })?;
+    let manifest: PreparedManifest = serde_json::from_slice(&manifest_bytes).map_err(|error| {
+        Failure::bad_input(format!("installed country bundle is invalid: {error}"))
+    })?;
+    let payload_bytes = manifest
+        .features
+        .iter()
+        .filter_map(|feature| feature.table.as_ref())
+        .map(|payload| payload.payload_length)
+        .try_fold(0_u64, u64::checked_add)
+        .ok_or_else(|| Failure::bad_input("country bundle byte count overflowed"))?;
+    let manifest_length = u64::try_from(manifest_bytes.len()).map_err(|error| {
+        Failure::bad_input(format!("country bundle manifest is too large: {error}"))
+    })?;
+    let bundle_bytes = manifest_length
+        .checked_add(payload_bytes)
+        .ok_or_else(|| Failure::bad_input("country bundle byte count overflowed"))?;
+    let country_bundle = serde_json::from_str::<serde_json::Value>(&country_bundle)
+        .map_err(|error| Failure::bad_input(error.to_string()))?;
+    let credits = [&manifest.population_source, &manifest.boundary_source]
+        .into_iter()
+        .map(|source| {
+            let dataset = source.name.strip_prefix("dataset:");
+            let licence = dataset.and_then(|name| {
+                registry
+                    .rows()
+                    .find(|(registered, _, _)| *registered == name)
+                    .and_then(|(_, _, metadata)| metadata.licence.as_deref())
+            });
+            serde_json::json!({
+                "source": &source.name,
+                "licence": licence,
+                "attribution": source.attribution.as_deref(),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(serde_json::json!({
+        "datasets": datasets,
+        "country_bundle": {
+            "install": country_bundle,
+            "bytes": bundle_bytes,
+            "credits": credits,
+        },
+    })
+    .to_string())
+}
+
+fn default_selection(
+    roots: &RuntimePaths,
+    configuration: &Configuration,
+    registry: &Registry,
+) -> Result<Vec<String>, Failure> {
+    let text =
+        fs::read_to_string(roots.support_root.join("data/presentation.toml")).map_err(|error| {
+            Failure::bad_input(format!("could not read map dataset defaults: {error}"))
+        })?;
+    let presentation: PresentationSources = toml::from_str(&text).map_err(|error| {
+        Failure::bad_input(format!("map dataset defaults are invalid: {error}"))
+    })?;
+    let mut datasets = BTreeSet::from([configuration.default_population_dataset.clone()]);
+    datasets.extend(presentation.map_sources.fetchable_defaults());
+
+    for dataset in &datasets {
+        let Some((_, _, metadata)) = registry.rows().find(|(name, _, _)| *name == dataset) else {
+            return Err(Failure::bad_input(format!(
+                "default dataset `{dataset}` is not registered"
+            )));
+        };
+        if metadata.fetch_url.is_none() {
+            return Err(Failure::bad_input(format!(
+                "default dataset `{dataset}` has no downloadable source"
+            )));
+        }
+    }
+    Ok(datasets.into_iter().collect())
+}
+
+#[derive(Deserialize)]
+struct PresentationSources {
+    map_sources: MapSources,
+}
+
+#[derive(Deserialize)]
+struct MapSources {
+    terrain_default: String,
+    lakes: String,
+    rivers: String,
+    roads: String,
+    places: String,
+}
+
+impl MapSources {
+    fn fetchable_defaults(&self) -> [String; 5] {
+        [
+            self.terrain_default.clone(),
+            self.lakes.clone(),
+            self.rivers.clone(),
+            self.roads.clone(),
+            self.places.clone(),
+        ]
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "metadata checks, verification and publication form one file transaction"
+)]
+fn get_registered(
+    roots: &RuntimePaths,
+    registry: &Registry,
+    dataset: &str,
+) -> Result<String, Failure> {
     let Some((_, path, metadata)) = registry.rows().find(|(name, _, _)| *name == dataset) else {
-        let known = registry
-            .rows()
-            .map(|(name, _, _)| name)
-            .collect::<Vec<_>>()
-            .join(", ");
         return Err(Failure::bad_input(format!(
-            "`{dataset}` is not a registered dataset; the registered ones are {known}"
+            "`{dataset}` is not a registered dataset"
         )));
     };
     let Some(url) = metadata.fetch_url.as_deref() else {
@@ -189,4 +328,58 @@ fn download_report(
         "status": status,
     })
     .to_string()
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "the fixture asserts committed registry invariants"
+)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_selection_uses_only_the_coarse_raster_and_default_map_sources() {
+        let roots = RuntimePaths::discover();
+        let configuration = Configuration::load_with_roots(None, &roots).unwrap();
+        let registry = Registry::load_with_roots(&roots.registry_path(), &roots).unwrap();
+        let selected = default_selection(&roots, &configuration, &registry).unwrap();
+        assert_eq!(
+            selected,
+            [
+                "etopo-2022-60s",
+                "natural-earth-10m-lakes-v5.0.0",
+                "natural-earth-10m-rivers-lake-centerlines-v5.0.0",
+                "natural-earth-10m-roads-v5.0.0",
+                "populated-places-1to10m",
+                "population-count-2020-10arcmin",
+            ]
+        );
+
+        let mut bytes = 0_u64;
+        for dataset in &selected {
+            let (_, _, metadata) = registry
+                .rows()
+                .find(|(name, _, _)| *name == dataset)
+                .unwrap();
+            let row_bytes = metadata.bytes.unwrap();
+            assert!(
+                metadata
+                    .fetch_url
+                    .as_deref()
+                    .unwrap()
+                    .starts_with("https://")
+            );
+            assert_eq!(metadata.sha256.as_deref().unwrap().len(), 64);
+            assert!(
+                metadata
+                    .licence
+                    .as_deref()
+                    .is_some_and(|text| !text.is_empty())
+            );
+            assert!(metadata.attribution.is_some());
+            bytes = bytes.checked_add(row_bytes).unwrap();
+        }
+        assert_eq!(bytes, 550_486_332);
+    }
 }
