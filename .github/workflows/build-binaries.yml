@@ -2,11 +2,61 @@ name: 🧩 build-binaries
 
 on:
   workflow_call:
+  pull_request:
 
 permissions:
   contents: read
 
 jobs:
+  package-python:
+    name: Private Python runtime (${{ matrix.triple }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            triple: aarch64-apple-darwin
+          - runner: ubuntu-24.04
+            triple: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+
+      - name: Build the private Python runtime
+        run: mise run package:python
+
+      - name: Run without a system Python on PATH
+        run: |
+          mkdir -p build/empty-path
+          env -i PATH="$PWD/build/empty-path" build/private-runtime/popcircles-python/popcircles-python --help
+
+      - name: Archive the target runtime with its checksum
+        env:
+          TRIPLE: ${{ matrix.triple }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/private-runtime-artifacts
+          archive="popcircles-python-$TRIPLE.tar.gz"
+          tar -czf "build/private-runtime-artifacts/$archive" -C build/private-runtime popcircles-python
+          if command -v sha256sum > /dev/null 2>&1; then
+            sha256sum "build/private-runtime-artifacts/$archive" > "build/private-runtime-artifacts/$archive.sha256"
+          else
+            shasum -a 256 "build/private-runtime-artifacts/$archive" > "build/private-runtime-artifacts/$archive.sha256"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: popcircles-python-${{ matrix.triple }}
+          path: |
+            build/private-runtime-artifacts/popcircles-python-${{ matrix.triple }}.tar.gz
+            build/private-runtime-artifacts/popcircles-python-${{ matrix.triple }}.tar.gz.sha256
+          if-no-files-found: error
+
   build:
     runs-on: ${{ matrix.runner }}
     # Generous rather than derived: the release profile — codegen-units = 1, thin LTO — is compiled on

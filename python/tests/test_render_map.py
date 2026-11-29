@@ -28,7 +28,7 @@ import population_circles.presentation.maps.metadata as map_metadata_module
 import population_circles.presentation.maps.presentation_config as presentation_config_module
 import population_circles.presentation.maps.render_map as render_map_module
 import population_circles.presentation.maps.source_selection as source_selection_module
-from population_circles import composition
+from population_circles import composition, runtime_composition
 from population_circles.application.use_cases.render_map import (
     MapBoundaries,
     PreparedMapRender,
@@ -167,7 +167,7 @@ def load_outline(answer: Answer, registry: Registry, root: Path = REPO_ROOT) -> 
 
 @pytest.fixture(autouse=True)
 def use_empty_boundary_fixtures(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(composition, "load_map_boundaries", empty_boundaries)
+    monkeypatch.setattr(runtime_composition, "load_map_boundaries", empty_boundaries)
     monkeypatch.setattr(
         source_selection_module,
         "registered_map_sources",
@@ -815,7 +815,7 @@ def test_render_file_uses_registered_coastline_and_credits_world_figures_once(
         return 0.375
 
     monkeypatch.setattr(
-        composition,
+        runtime_composition,
         "load_map_boundaries",
         fixture_boundaries,
     )
@@ -902,7 +902,7 @@ def test_render_file_selects_other_country_labels_only_when_names_are_available(
         return 0.5
 
     monkeypatch.setattr(
-        composition,
+        runtime_composition,
         "load_map_boundaries",
         load_boundaries,
     )
@@ -1090,7 +1090,7 @@ def test_country_renderer_uses_attribution_carried_by_the_selected_combination(
     def selected_outline(_answer: Answer, _registry: Registry) -> dict[str, BaseGeometry]:
         return {"DE": box(5, 47, 15, 55)}
 
-    monkeypatch.setattr(composition, "load_map_boundaries", selected_outline)
+    monkeypatch.setattr(runtime_composition, "load_map_boundaries", selected_outline)
 
     def refuse_coastline(_registry: Registry) -> tuple[BaseGeometry, str]:
         message = "no-coastlines loaded coastline"
@@ -1163,7 +1163,7 @@ def test_a_complete_figure_with_a_long_settlement_needs_no_network(
     source.write_text(json.dumps(payload), encoding="utf-8")
     output = tmp_path / f"map-{projection}.png"
     use_coastline_fixture(tmp_path, monkeypatch)
-    monkeypatch.setattr(composition, "load_map_boundaries", empty_boundaries)
+    monkeypatch.setattr(runtime_composition, "load_map_boundaries", empty_boundaries)
     monkeypatch.chdir(tmp_path)
 
     result = cli_runner.invoke(
@@ -1190,7 +1190,9 @@ def test_main_credits_the_dataset_its_document_names_and_not_a_constant(
     # other case here hands `citation` a literal, so a constant put back in `main` would pass them
     # all. The fixture registry carries neither committed row, so a `main` reaching for one of those
     # cannot resolve it at all.
-    monkeypatch.setattr("population_circles.composition.load", lambda: parse(TWO_ATTRIBUTED))
+    monkeypatch.setattr(
+        "population_circles.runtime_composition.load", lambda: parse(TWO_ATTRIBUTED)
+    )
     drawn: list[str] = []
 
     original_copyright = map_metadata_module.copyright_of
@@ -1467,7 +1469,7 @@ def test_installed_renderer_reads_support_and_fetched_map_sources_from_separate_
         assert set(boundaries) == {"AA"}
         return boundaries
 
-    monkeypatch.setattr(composition, "load_map_boundaries", load_fixture_boundaries)
+    monkeypatch.setattr(runtime_composition, "load_map_boundaries", load_fixture_boundaries)
     monkeypatch.setattr(
         source_selection_module, "registered_map_sources", select_registered_map_sources
     )

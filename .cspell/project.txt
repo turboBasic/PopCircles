@@ -85,6 +85,7 @@ Carree
 centerlines
 copdem
 DGED
+dylibs
 ENGL
 EPSG
 featurecla
@@ -93,6 +94,7 @@ grib
 IEEEFP
 IUGG
 libgdal
+libproj
 mbtiles
 Mollweide
 naturalearth
@@ -127,6 +129,7 @@ corasick
 darkred
 delenv
 dimgrey
+distpath
 edgecolor
 evenodd
 exag
@@ -161,6 +164,8 @@ mlat
 mlon
 ndarray
 nocapture
+noconfirm
+onedir
 patheffects
 pread
 proptest
@@ -168,6 +173,7 @@ rint
 SEGS
 skia
 socketpair
+specpath
 splitmix
 textcoords
 thiserror
@@ -178,6 +184,7 @@ vmax
 vmin
 weezl
 wght
+workpath
 xfact
 xlim
 xoff

@@ -3,7 +3,13 @@ name = "popcircles-tools"
 version = "0.0.0"
 description = "Data preparation and map rendering tooling for PopCircles"
 requires-python = ">=3.14"
-dependencies = ["typer>=0.20.0"]
+dependencies = [
+  "matplotlib>=3.11.1",
+  "pydantic>=2.13.4",
+  "pyproj>=3.7.2",
+  "rasterio>=1.5.2",
+  "shapely>=2.1.2",
+]
 
 [project.urls]
 Repository = "https://github.com/turboBasic/PopCircles"
@@ -25,17 +31,13 @@ module-name = ["population_circles", "repo_tools"]
 
 [dependency-groups]
 dev = [
-  "matplotlib>=3.11.1",
-  "pydantic>=2.13.4",
-  "pyproj>=3.7.2",
+  "pyinstaller>=6.22.3",
   "pyright>=1.1.407",
   "pytest>=9.0.2",
   "pytest-xdist>=3.8.0",
-  "rasterio>=1.5.2",
   "types-rasterio>=1.5.2.20261029",
   "resvg-py>=0.5.0",
   "ruff>=0.16.2",
-  "shapely>=2.1.2",
   "typer>=0.20.0",
 ]
 
@@ -89,6 +91,9 @@ ignore = [
 ]
 "python/src/repo_tools/*.py" = [
   "T201", # a lint script's findings are its output, not incidental debug printing
+]
+"python/src/repo_tools/private_runtime_packaging.py" = [
+  "S603", # fixed system tools repair the bundle's Mach-O paths and ad-hoc signatures
 ]
 "python/tests/*.py" = [
   "S101", # assert is how pytest asserts
