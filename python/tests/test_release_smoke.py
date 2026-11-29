@@ -19,7 +19,16 @@ def subjects(found: list[str]) -> list[str]:
 
 def test_the_expected_artifacts_are_the_build_matrix() -> None:
     triples = re.findall(r"^\s*triple:\s*(\S+)$", workflow("build-binaries.yml"), re.MULTILINE)
-    assert set(rs.ARTIFACTS) == {f"popcircles-{triple}" for triple in triples}
+    assert set(rs.ARTIFACTS) == {f"popcircles-final-{triple}" for triple in triples}
+
+
+def test_complete_archives_use_the_documented_native_build_floors() -> None:
+    jobs = jobs_of(workflow("build-binaries.yml"))
+    assert "runner: macos-15\n            triple: aarch64-apple-darwin" in jobs["build"]
+    assert "runner: ubuntu-24.04\n            triple: x86_64-unknown-linux-gnu" in jobs["build"]
+    assert "needs: [package-python, build]" in jobs["assemble"]
+    assert "uv run --locked python -m repo_tools.release.artifacts" in jobs["assemble"]
+    assert "name: popcircles-final-${{ matrix.triple }}" in jobs["assemble"]
 
 
 def test_the_smoke_dispatches_the_workflow_this_script_watches() -> None:
