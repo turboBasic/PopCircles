@@ -156,6 +156,7 @@ def _stage_support(support_root: Path, boundary_text: str, *, use_existing: bool
     )
     config += (
         "\n[combinations.private-runtime-fixture]\n"
+        f'population_source = "dataset:{_POPULATION_KEY}"\n'
         'boundary_source = "dataset:private-runtime-fixture"\n'
     )
     config_path.write_text(config, encoding="utf-8")
