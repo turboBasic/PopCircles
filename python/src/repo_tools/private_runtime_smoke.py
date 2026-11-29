@@ -77,6 +77,8 @@ def _run_frozen(
                 "run",
                 "--rm",
                 "--network=none",
+                "--user",
+                f"{os.getuid()}:{os.getgid()}",
                 "--volume",
                 f"{root}:/smoke:rw",
                 "--workdir",

@@ -141,8 +141,10 @@ flate
 fontsize
 geoms
 getbbox
+getgid
 getpid
 getpixel
+getuid
 gridlines
 hillshade
 horizontalalignment
