@@ -79,6 +79,7 @@ fn gisco_registered_country_accounting_audit() {
         .boundary(BOUNDARY_KEY)
         .expect("GISCO is registered");
     let boundary_sha256 = boundary
+        .metadata
         .sha256
         .as_deref()
         .expect("boundary digest exists")
@@ -335,6 +336,7 @@ fn gisco_registered_masks_audit() {
         .boundary(BOUNDARY_KEY)
         .expect("GISCO is a registered boundary vector");
     let boundary_sha256 = boundary
+        .metadata
         .sha256
         .as_deref()
         .expect("registered boundary has a source digest")

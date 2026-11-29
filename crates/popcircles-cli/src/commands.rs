@@ -6,6 +6,7 @@
 // assembling the path, the identity and the provenance of one itself.
 
 pub(crate) mod country;
+pub(crate) mod data;
 pub(crate) mod distance;
 pub(crate) mod grid;
 pub(crate) mod search;

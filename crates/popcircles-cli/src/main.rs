@@ -75,6 +75,11 @@ enum Command {
         #[command(subcommand)]
         command: CountryCommand,
     },
+    /// Download registered application data explicitly.
+    Data {
+        #[command(subcommand)]
+        command: DataCommand,
+    },
     /// The summation table and its on-disk cache.
     Table {
         #[command(subcommand)]
@@ -126,6 +131,16 @@ enum Command {
         search: SearchArgs,
         #[command(flatten)]
         ledger: LedgerArgs,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum DataCommand {
+    /// Download one registered dataset into the application data root.
+    Get {
+        /// Exact key from data/registry.toml; without it, get the configured default set.
+        #[arg(long, value_name = "KEY")]
+        dataset: Option<String>,
     },
 }
 
@@ -328,6 +343,9 @@ fn dispatch(
             command: GridCommand::Describe { grid },
         } => describe_grid(&grid),
         Command::Country { command } => dispatch_country(command, config_path, roots),
+        Command::Data { command } => match command {
+            DataCommand::Get { dataset } => commands::data::get(roots, dataset.as_deref()),
+        },
         Command::Table {
             command:
                 TableCommand::Build {
@@ -390,7 +408,13 @@ fn dispatch_country(
             combination,
             resolution,
             replace,
-        } => commands::country::fetch(config_path, combination.as_deref(), resolution, replace),
+        } => commands::country::fetch(
+            config_path,
+            combination.as_deref(),
+            resolution,
+            replace,
+            roots,
+        ),
         CountryCommand::Smallest {
             country,
             share,

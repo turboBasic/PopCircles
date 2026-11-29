@@ -170,7 +170,10 @@ def test_prepare_terrain_names_the_fetch_task_when_the_source_is_missing(tmp_pat
     path = tmp_path / dataset.path
     path.unlink()
 
-    with pytest.raises(ValueError, match=r"test-dem\.tif.*mise run data:get"):
+    with pytest.raises(
+        ValueError,
+        match=r"test-dem\.tif.*popcircles data get --dataset test-dem.*mise run data:get",
+    ):
         prepare_terrain(dataset, projected_frame(), root=tmp_path)
 
 

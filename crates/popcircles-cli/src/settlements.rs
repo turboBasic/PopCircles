@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SettlementsError {
-    #[error("settlement input at {} could not be read; run `mise run data:get`", path.display())]
+    #[error("settlement input at {} could not be read", path.display())]
     Read {
         path: PathBuf,
         #[source]

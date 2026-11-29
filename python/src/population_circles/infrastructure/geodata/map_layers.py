@@ -102,7 +102,12 @@ def _geojson_text(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
     except FileNotFoundError as error:
-        message = f"map context source is missing at {path}; run `mise run data:get`"
+        key = path.stem
+        message = (
+            f"map context source is missing at {path}; fetch it explicitly with "
+            f"`popcircles data get --dataset {key}` or "
+            f"`mise run data:get -- --dataset {key}` from the checkout"
+        )
         raise ValueError(message) from error
 
 
@@ -192,7 +197,12 @@ def _selected_places(path: Path) -> tuple[tuple[Point, str, int, bool], ...]:
     try:
         features = json.loads(path.read_text(encoding="utf-8"))["features"]
     except FileNotFoundError as error:
-        message = f"map place source is missing at {path}; run `mise run data:get`"
+        key = path.stem
+        message = (
+            f"map place source is missing at {path}; fetch it explicitly with "
+            f"`popcircles data get --dataset {key}` or "
+            f"`mise run data:get -- --dataset {key}` from the checkout"
+        )
         raise ValueError(message) from error
     places: list[tuple[Point, str, int, bool]] = []
     for feature in features:

@@ -10,6 +10,7 @@ Commands:
   distance            Great-circle distance between two coordinates, in kilometres
   grid                Raster grid geometry
   country             List countries and find per-country population circles
+  data                Download registered application data explicitly
   table               The summation table and its on-disk cache
   population-at       The population inside a circle of a given ground radius about a coordinate
   most-populous       The most populous circle of a fixed ground radius, over every cell centre of the grid

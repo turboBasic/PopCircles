@@ -91,9 +91,8 @@ enum Row {
 #[derive(Debug, Deserialize)]
 struct PopulationRaster {
     path: PathBuf,
-    fetch_url: Option<String>,
-    sha256: Option<String>,
-    attribution: Option<String>,
+    #[serde(flatten)]
+    metadata: FetchMetadata,
     width: u32,
     height: u32,
     origin_lat: f64,
@@ -112,8 +111,8 @@ struct PopulationRaster {
 #[derive(Debug, Deserialize)]
 pub(crate) struct BoundaryVector {
     pub(crate) path: PathBuf,
-    fetch_url: Option<String>,
-    pub(crate) sha256: Option<String>,
+    #[serde(flatten)]
+    pub(crate) metadata: FetchMetadata,
     pub(crate) format: Option<String>,
     pub(crate) crs: Option<String>,
     pub(crate) axis_order: Option<String>,
@@ -121,25 +120,36 @@ pub(crate) struct BoundaryVector {
     pub(crate) revision: Option<String>,
     pub(crate) source_id_field: Option<String>,
     pub(crate) identity_policy: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct FetchMetadata {
+    pub(crate) bytes: Option<u64>,
+    pub(crate) fetch_url: Option<String>,
+    pub(crate) sha256: Option<String>,
+    pub(crate) licence: Option<String>,
     pub(crate) attribution: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct SettlementVector {
     path: PathBuf,
-    fetch_url: Option<String>,
+    #[serde(flatten)]
+    metadata: FetchMetadata,
 }
 
 #[derive(Debug, Deserialize)]
 struct TerrainRaster {
     path: PathBuf,
-    fetch_url: Option<String>,
+    #[serde(flatten)]
+    metadata: FetchMetadata,
 }
 
 #[derive(Debug, Deserialize)]
 struct MapContextVector {
     path: PathBuf,
-    fetch_url: Option<String>,
+    #[serde(flatten)]
+    metadata: FetchMetadata,
 }
 
 impl Row {
@@ -152,9 +162,25 @@ impl Row {
             Self::MapContextVector(row) => &row.path,
         }
     }
+
+    fn metadata(&self) -> &FetchMetadata {
+        match self {
+            Self::PopulationRaster(row) => &row.metadata,
+            Self::BoundaryVector(row) => &row.metadata,
+            Self::SettlementVector(row) => &row.metadata,
+            Self::TerrainRaster(row) => &row.metadata,
+            Self::MapContextVector(row) => &row.metadata,
+        }
+    }
 }
 
 impl Registry {
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (&str, &Path, &FetchMetadata)> {
+        self.datasets
+            .iter()
+            .map(|(name, row)| (name.as_str(), row.path(), row.metadata()))
+    }
+
     /// # Errors
     /// [`RegistryError::Syntax`] when the text is not the document this reads, and
     /// [`RegistryError::KeyIsNotTheStem`] when a key and its file disagree.
@@ -189,7 +215,7 @@ impl Registry {
                             registry.datasets.get(source_name),
                             Some(Row::PopulationRaster(source))
                                 if source.derived_from_dataset.is_none()
-                                    && source.sha256.as_deref() == Some(source_digest)
+                                    && source.metadata.sha256.as_deref() == Some(source_digest)
                         );
                         valid_digest && is_direct_source
                     }
@@ -211,7 +237,7 @@ impl Registry {
                     fields.iter().any(Option::is_some) || boundary.feature_count.is_some();
                 let complete = fields.iter().all(Option::is_some)
                     && boundary.feature_count.is_some_and(|count| count > 0);
-                let valid_digest = boundary.sha256.as_deref().is_some_and(|digest| {
+                let valid_digest = boundary.metadata.sha256.as_deref().is_some_and(|digest| {
                     digest.len() == 64
                         && digest.bytes().all(|byte| {
                             byte.is_ascii_digit()
@@ -260,11 +286,11 @@ impl Registry {
         if let Some(roots) = roots {
             for row in registry.datasets.values_mut() {
                 let (path, fetched) = match row {
-                    Row::PopulationRaster(row) => (&mut row.path, row.fetch_url.is_some()),
-                    Row::BoundaryVector(row) => (&mut row.path, row.fetch_url.is_some()),
-                    Row::SettlementVector(row) => (&mut row.path, row.fetch_url.is_some()),
-                    Row::TerrainRaster(row) => (&mut row.path, row.fetch_url.is_some()),
-                    Row::MapContextVector(row) => (&mut row.path, row.fetch_url.is_some()),
+                    Row::PopulationRaster(row) => (&mut row.path, row.metadata.fetch_url.is_some()),
+                    Row::BoundaryVector(row) => (&mut row.path, row.metadata.fetch_url.is_some()),
+                    Row::SettlementVector(row) => (&mut row.path, row.metadata.fetch_url.is_some()),
+                    Row::TerrainRaster(row) => (&mut row.path, row.metadata.fetch_url.is_some()),
+                    Row::MapContextVector(row) => (&mut row.path, row.metadata.fetch_url.is_some()),
                 };
                 *path = roots.registered_path(path, fetched);
             }
@@ -301,8 +327,8 @@ impl Registry {
 
         Ok(Dataset {
             raster: row.path.clone(),
-            sha256: row.sha256.clone(),
-            attribution: row.attribution.clone(),
+            sha256: row.metadata.sha256.clone(),
+            attribution: row.metadata.attribution.clone(),
             grid: GridValues {
                 width: row.width,
                 height: row.height,
@@ -442,6 +468,69 @@ mod tests {
             .raster("population-count-2020-30arcsec")
             .expect("the registry's population raster");
         assert_eq!(dataset.nodata.to_bits(), 0xff7f_fffd);
+    }
+
+    #[test]
+    fn every_fetchable_registry_row_exposes_complete_transfer_metadata() {
+        let registry = committed();
+        let rows = registry.rows().collect::<Vec<_>>();
+        assert_eq!(rows.len(), 848);
+        let fetched = rows
+            .iter()
+            .filter(|(_, _, metadata)| metadata.fetch_url.is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(fetched.len(), 847);
+
+        for (name, _, metadata) in fetched {
+            let digest = metadata.sha256.as_deref().unwrap_or_default();
+            assert!(metadata.bytes.is_some_and(|bytes| bytes > 0), "{name}");
+            assert!(
+                metadata
+                    .fetch_url
+                    .as_deref()
+                    .is_some_and(|url| url.starts_with("https://")),
+                "{name}"
+            );
+            assert!(
+                digest.len() == 64
+                    && digest.bytes().all(|byte| {
+                        byte.is_ascii_digit()
+                            || (b'a'..=b'f').contains(&byte)
+                            || (b'A'..=b'F').contains(&byte)
+                    }),
+                "{name}"
+            );
+            assert!(
+                metadata
+                    .licence
+                    .as_deref()
+                    .is_some_and(|licence| !licence.trim().is_empty()),
+                "{name}"
+            );
+            assert!(metadata.attribution.is_some(), "{name}");
+        }
+
+        let (name, path, metadata) = rows
+            .iter()
+            .find(|(name, _, _)| *name == "coastline-1to110m")
+            .expect("the committed coastline remains registered");
+        assert_eq!(*name, "coastline-1to110m");
+        assert!(metadata.fetch_url.is_none());
+        assert_eq!(
+            *path,
+            Path::new("data/boundaries/coastline-1to110m.geojson")
+        );
+        let roots = crate::paths::RuntimePaths {
+            support_root: PathBuf::from("/opt/popcircles/share/popcircles"),
+            data_root: PathBuf::from("/home/user/.local/share/popcircles"),
+            installed: true,
+        };
+        assert_eq!(
+            roots.registered_path(path, metadata.fetch_url.is_some()),
+            roots
+                .support_root
+                .join("data/boundaries/coastline-1to110m.geojson")
+        );
     }
 
     #[test]

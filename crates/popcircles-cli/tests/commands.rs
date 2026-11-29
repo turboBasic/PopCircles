@@ -13,8 +13,16 @@
 // which u32 -> f32 holds exactly.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::cast_precision_loss)]
 
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, Output};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use popcircles::geodesy::LatLon;
 use popcircles::grid::Grid;
@@ -1534,13 +1542,35 @@ fn country_input_errors_are_clear_and_non_circle_commands_do_not_read_them() {
         .path()
         .join("data/boundaries/gisco-countries-2024-1m.geojson");
     std::fs::remove_file(&boundary).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    // cspell:ignore nonblocking
+    listener.set_nonblocking(true).unwrap();
+    let fetch_url = format!("http://{}/fixture-data", listener.local_addr().unwrap());
+    let registry = fixture.directory.path().join("data/registry.toml");
+    let contents = std::fs::read_to_string(&registry).unwrap();
+    std::fs::write(
+        &registry,
+        contents.replace(
+            "attribution = \"Fixture boundary credit\"",
+            &format!(
+                "bytes = 1\nfetch_url = \"{fetch_url}\"\nlicence = \"Fixture licence\"\nattribution = \"Fixture boundary credit\""
+            ),
+        ),
+    )
+    .unwrap();
     let missing = fixture.run_ok(
         "population-at",
         &["--lat", "45", "--lon", "15", "--radius-km", "0"],
     );
     assert_eq!(missing.status.code(), Some(3), "{missing:?}");
     assert_eq!(missing.stdout, [] as [u8; 0]);
-    assert!(String::from_utf8_lossy(&missing.stderr).contains("mise run data:get"));
+    assert!(
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("popcircles data get --dataset gisco-countries-2024-1m")
+    );
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock)
+    );
 
     std::fs::write(&boundary, "not GeoJSON").unwrap();
     let malformed = fixture.run_ok(
@@ -1812,7 +1842,8 @@ fn missing_or_remote_settlements_do_not_affect_non_circle_commands() {
     assert_eq!(missing.status.code(), Some(3), "{missing:?}");
     assert!(missing.stdout.is_empty(), "{missing:?}");
     assert!(
-        String::from_utf8_lossy(&missing.stderr).contains("mise run data:get"),
+        String::from_utf8_lossy(&missing.stderr)
+            .contains("popcircles data get --dataset populated-places-1to10m"),
         "{}",
         String::from_utf8_lossy(&missing.stderr)
     );
@@ -2921,6 +2952,434 @@ impl InstalledCliFixture {
     }
 }
 
+fn local_dataset_server(body: &[u8]) -> (String, JoinHandle<()>) {
+    local_dataset_response(200, body.to_vec(), body.len(), false)
+}
+
+fn local_dataset_response(
+    status: u16,
+    body: Vec<u8>,
+    declared_length: usize,
+    reset: bool,
+) -> (String, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let count = stream.read(&mut buffer).unwrap();
+            assert_ne!(count, 0);
+            request.extend_from_slice(&buffer[..count]);
+        }
+        assert!(String::from_utf8_lossy(&request).starts_with("GET /fixture-data "));
+        let reason = if status == 200 { "OK" } else { "Not Found" };
+        write!(stream, "HTTP/1.1 {status} {reason}\r\nContent-Length: {declared_length}\r\nConnection: close\r\n\r\n").unwrap();
+        stream.write_all(&body).unwrap();
+        if reset {
+            socket2::SockRef::from(&stream)
+                .set_linger(Some(Duration::ZERO))
+                .unwrap();
+        }
+    });
+    (format!("http://{address}/fixture-data"), server)
+}
+
+struct LocalDatasetCatalog {
+    url: String,
+    requests: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    server: Option<JoinHandle<()>>,
+}
+
+impl LocalDatasetCatalog {
+    fn start(responses: BTreeMap<String, Vec<u8>>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let server_requests = Arc::clone(&requests);
+        let server_stop = Arc::clone(&stop);
+        let server = thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !server_stop.load(Ordering::Relaxed) && Instant::now() < deadline {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        stream.set_nonblocking(false).unwrap();
+                        stream
+                            .set_read_timeout(Some(Duration::from_secs(5)))
+                            .unwrap();
+                        let mut request = Vec::new();
+                        let mut buffer = [0; 1024];
+                        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                            let count = stream.read(&mut buffer).unwrap_or_else(|error| {
+                                panic!("could not read local request {request:?}: {error}")
+                            });
+                            assert_ne!(count, 0, "request ended before its headers");
+                            request.extend_from_slice(&buffer[..count]);
+                        }
+                        let request_line = String::from_utf8_lossy(&request);
+                        let path = request_line
+                            .split_whitespace()
+                            .nth(1)
+                            .expect("HTTP request has a target")
+                            .trim_start_matches('/');
+                        server_requests.fetch_add(1, Ordering::Relaxed);
+                        let (status, body) = responses
+                            .get(path)
+                            .map_or((404, b"not found".as_slice()), |body| (200, body));
+                        write!(
+                            stream,
+                            "HTTP/1.1 {status} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .unwrap();
+                        stream.write_all(body).unwrap();
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => panic!("local dataset server failed: {error}"),
+                }
+            }
+        });
+        Self {
+            url: format!("http://{address}"),
+            requests,
+            stop,
+            server: Some(server),
+        }
+    }
+
+    fn request_count(&self) -> usize {
+        self.requests.load(Ordering::Relaxed)
+    }
+
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(server) = self.server.take() {
+            server.join().unwrap();
+        }
+    }
+}
+
+impl Drop for LocalDatasetCatalog {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(server) = self.server.take() {
+            let _ = server.join();
+        }
+    }
+}
+
+fn https_reset_listener() -> (String, Arc<AtomicBool>, JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let reached = Arc::new(AtomicBool::new(false));
+    let server_reached = Arc::clone(&reached);
+    let server = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(5)))
+                        .unwrap();
+                    let mut tls_record = [0; 5];
+                    stream.read_exact(&mut tls_record).unwrap();
+                    assert_eq!(tls_record[0], 0x16, "expected a TLS handshake record");
+                    server_reached.store(true, Ordering::Relaxed);
+                    socket2::SockRef::from(&stream)
+                        .set_linger(Some(Duration::ZERO))
+                        .unwrap();
+                    return;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "HTTPS listener received no request"
+                    );
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("local HTTPS listener failed: {error}"),
+            }
+        }
+    });
+    (format!("https://{address}/prepared"), reached, server)
+}
+
+fn replace_toml_field(document: &mut String, section: &str, field: &str, value: &str) {
+    let header = format!("[{section}]");
+    let start = document
+        .find(&header)
+        .unwrap_or_else(|| panic!("fixture TOML section {header} exists"));
+    let body_start = start + header.len();
+    let end = document[body_start..]
+        .find("\n[")
+        .map_or(document.len(), |offset| body_start + offset);
+    let mut lines = document[start..end]
+        .lines()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let prefix = format!("{field} = ");
+    if let Some(line) = lines.iter_mut().find(|line| line.starts_with(&prefix)) {
+        *line = format!("{prefix}{value}");
+    } else {
+        lines.insert(1, format!("{prefix}{value}"));
+    }
+    document.replace_range(start..end, &lines.join("\n"));
+}
+
+#[allow(clippy::needless_pass_by_value)] // TOML fixture values are normalized through ToString.
+fn set_toml_value(document: &mut String, section: &str, field: &str, value: impl ToString) {
+    replace_toml_field(document, section, field, &value.to_string());
+}
+
+#[allow(clippy::too_many_lines)] // Keep the installed registry fixture's seven rows together.
+fn update_installed_default_registry(
+    fixture: &InstalledCliFixture,
+    catalog_url: &str,
+    raster: &[u8],
+    boundary: &[u8],
+    terrain: &[u8],
+    vector: &[u8],
+    places: &[u8],
+) {
+    let path = fixture.prefix.join("share/popcircles/data/registry.toml");
+    let mut registry = std::fs::read_to_string(&path).unwrap();
+    let raster_digest = hex::encode(Sha256::digest(raster));
+    let boundary_digest = hex::encode(Sha256::digest(boundary));
+    let terrain_digest = hex::encode(Sha256::digest(terrain));
+    let vector_digest = hex::encode(Sha256::digest(vector));
+
+    let update = |registry: &mut String, key: &str, bytes: &[u8], digest: &str, url: &str| {
+        let section = if key.contains('.') {
+            format!("datasets.\"{key}\"")
+        } else {
+            format!("datasets.{key}")
+        };
+        set_toml_value(
+            registry,
+            &section,
+            "bytes",
+            i64::try_from(bytes.len()).unwrap(),
+        );
+        set_toml_value(registry, &section, "sha256", format!("\"{digest}\""));
+        set_toml_value(registry, &section, "fetch_url", format!("\"{url}\""));
+    };
+    let population_url = format!("{catalog_url}/population-count-2020-10arcmin");
+    update(
+        &mut registry,
+        "population-count-2020-10arcmin",
+        raster,
+        &raster_digest,
+        &population_url,
+    );
+    let population_fields = [
+        ("width", i64::from(WIDTH).to_string()),
+        ("height", i64::from(HEIGHT).to_string()),
+        ("origin_lat", "90.0".to_owned()),
+        ("origin_lon", "-180.0".to_owned()),
+        ("lat_step", "-10.0".to_owned()),
+        ("lon_step", "10.0".to_owned()),
+        ("nodata", format!("{:e}", f64::from(NODATA))),
+    ];
+    for key in [
+        "population-count-2020-10arcmin",
+        "population-count-2020-30arcsec",
+    ] {
+        let section = format!("datasets.{key}");
+        for (field, value) in &population_fields {
+            set_toml_value(&mut registry, &section, field, value);
+        }
+    }
+    set_toml_value(
+        &mut registry,
+        "datasets.population-count-2020-10arcmin",
+        "derived_from_sha256",
+        format!("\"{raster_digest}\""),
+    );
+    update(
+        &mut registry,
+        "population-count-2020-30arcsec",
+        raster,
+        &raster_digest,
+        &format!("{catalog_url}/unused-30arcsec"),
+    );
+    let boundary_url = format!("{catalog_url}/gisco-countries-2024-1m");
+    update(
+        &mut registry,
+        "gisco-countries-2024-1m",
+        boundary,
+        &boundary_digest,
+        &boundary_url,
+    );
+    set_toml_value(
+        &mut registry,
+        "datasets.gisco-countries-2024-1m",
+        "feature_count",
+        "1",
+    );
+    let terrain_url = format!("{catalog_url}/etopo-2022-60s");
+    update(
+        &mut registry,
+        "etopo-2022-60s",
+        terrain,
+        &terrain_digest,
+        &terrain_url,
+    );
+    let terrain_fields = [
+        ("width", i64::from(WIDTH).to_string()),
+        ("height", i64::from(HEIGHT).to_string()),
+        ("epsg", "4326".to_owned()),
+        ("x_origin", "-180.0".to_owned()),
+        ("y_origin", "90.0".to_owned()),
+        ("x_step", "10.0".to_owned()),
+        ("y_step", "-10.0".to_owned()),
+        ("nodata", format!("{:e}", f64::from(NODATA))),
+    ];
+    for (field, value) in terrain_fields {
+        set_toml_value(&mut registry, "datasets.etopo-2022-60s", field, value);
+    }
+    for key in [
+        "natural-earth-10m-lakes-v5.0.0",
+        "natural-earth-10m-rivers-lake-centerlines-v5.0.0",
+        "natural-earth-10m-roads-v5.0.0",
+    ] {
+        update(
+            &mut registry,
+            key,
+            vector,
+            &vector_digest,
+            &format!("{catalog_url}/{key}"),
+        );
+    }
+    update(
+        &mut registry,
+        "populated-places-1to10m",
+        places,
+        &hex::encode(Sha256::digest(places)),
+        &format!("{catalog_url}/populated-places-1to10m"),
+    );
+    std::fs::write(path, registry).unwrap();
+}
+
+fn seed_default_country_bundle(destination: &std::path::Path) -> Vec<u8> {
+    let fixture = Fixture::build();
+    let boundary_path = fixture
+        .directory
+        .path()
+        .join("data/boundaries/gisco-countries-2024-1m.geojson");
+    let mut boundary_json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&boundary_path).unwrap()).unwrap();
+    boundary_json["features"][0]["properties"]["CNTR_NAME"] =
+        serde_json::Value::String("Fixture".to_owned());
+    std::fs::write(&boundary_path, serde_json::to_vec(&boundary_json).unwrap()).unwrap();
+    fixture.refresh_boundary_digest();
+    let raster = std::fs::read(
+        fixture
+            .directory
+            .path()
+            .join("data/population/population-count-2020-30arcsec.tif"),
+    )
+    .unwrap();
+    let boundary = std::fs::read(
+        fixture
+            .directory
+            .path()
+            .join("data/boundaries/gisco-countries-2024-1m.geojson"),
+    )
+    .unwrap();
+    let registry_path = fixture.directory.path().join("data/registry.toml");
+    let mut registry = std::fs::read_to_string(&registry_path).unwrap();
+    for (key, bytes) in [
+        ("population-count-2020-30arcsec", raster.as_slice()),
+        ("gisco-countries-2024-1m", boundary.as_slice()),
+    ] {
+        let digest = hex::encode(Sha256::digest(bytes));
+        let section = format!("datasets.{key}");
+        set_toml_value(
+            &mut registry,
+            &section,
+            "bytes",
+            i64::try_from(bytes.len()).unwrap(),
+        );
+        set_toml_value(&mut registry, &section, "sha256", format!("\"{digest}\""));
+    }
+    std::fs::write(&registry_path, registry).unwrap();
+    std::fs::write(
+        fixture.directory.path().join("data/config.toml"),
+        r#"
+[defaults]
+population_dataset = "population-count-2020-30arcsec"
+country_combination = "gpw-2020-gisco-2024"
+
+[combinations.gpw-2020-gisco-2024]
+population_source = "dataset:population-count-2020-30arcsec"
+boundary_source = "dataset:gisco-countries-2024-1m"
+default_resolution = 2
+
+[combinations.gpw-2020-gisco-2024.resolutions.2]
+local = "out/countries/gpw-2020-gisco-2024/2"
+"#,
+    )
+    .unwrap();
+    let prepared = run_with(fixture.directory.path(), &[], "country prepare", &[]);
+    assert_eq!(prepared.status.code(), Some(0), "{prepared:?}");
+    let source = fixture
+        .directory
+        .path()
+        .join("out/countries/gpw-2020-gisco-2024/2");
+    copy_directory(&source, destination);
+    boundary
+}
+
+fn configure_default_bundle_remote(fixture: &InstalledCliFixture, remote: &str) {
+    let path = fixture.prefix.join("share/popcircles/data/config.toml");
+    let mut configuration = std::fs::read_to_string(&path).unwrap();
+    replace_toml_field(
+        &mut configuration,
+        "defaults",
+        "coastline_dataset",
+        "\"coastline-1to110m\"",
+    );
+    replace_toml_field(
+        &mut configuration,
+        "combinations.gpw-2020-gisco-2024.resolutions.2",
+        "remote",
+        &format!("\"{remote}\""),
+    );
+    std::fs::write(path, configuration).unwrap();
+}
+
+fn copy_directory(source: &std::path::Path, destination: &std::path::Path) {
+    std::fs::create_dir_all(destination).unwrap();
+    for entry in std::fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let target = destination.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_directory(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+fn clear_directory(directory: &std::path::Path) {
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::remove_dir_all(entry.path()).unwrap();
+        } else {
+            std::fs::remove_file(entry.path()).unwrap();
+        }
+    }
+}
+
 fn stage_support_tree(prefix: &std::path::Path) {
     let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -2935,6 +3394,354 @@ fn stage_support_tree(prefix: &std::path::Path) {
         support.join("boundaries/coastline-1to110m.geojson"),
     )
     .unwrap();
+}
+
+#[test]
+fn installed_data_get_fetches_one_registered_fixture_to_the_user_data_root() {
+    let temporary = tempfile::tempdir().unwrap();
+    let fixture = InstalledCliFixture::new(temporary.path());
+    let bytes = b"fixture dataset bytes";
+    let digest = hex::encode(Sha256::digest(bytes));
+    let (url, server) = local_dataset_server(bytes);
+    let registry = fixture.prefix.join("share/popcircles/data/registry.toml");
+    let mut contents = std::fs::read_to_string(&registry).unwrap();
+    write!(
+        contents,
+        "\n[datasets.fixture-data]\nkind = \"settlement-vector\"\npath = \"data/settlements/fixture-data.geojson\"\nbytes = {}\nsha256 = \"{digest}\"\nfetch_url = \"{url}\"\nlicence = \"Fixture licence\"\nattribution = \"Fixture credit\"\n",
+        bytes.len()
+    )
+    .unwrap();
+    std::fs::write(&registry, &contents).unwrap();
+
+    let output = Command::new(&fixture.executable)
+        .current_dir(&fixture.unrelated)
+        .env("XDG_DATA_HOME", &fixture.xdg_data_home)
+        .args(["data", "get", "--dataset", "fixture-data"])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["dataset"], "fixture-data");
+    assert_eq!(report["licence"], "Fixture licence");
+    assert_eq!(report["attribution"], "Fixture credit");
+    assert_eq!(report["status"], "downloaded");
+    let downloaded = fixture
+        .data_root
+        .join("data/settlements/fixture-data.geojson");
+    assert_eq!(std::fs::read(&downloaded).unwrap(), bytes);
+    assert!(
+        !fixture
+            .prefix
+            .join("share/popcircles/data/settlements/fixture-data.geojson")
+            .exists()
+    );
+    assert_eq!(std::fs::read_to_string(registry).unwrap(), contents);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // The end-to-end contract spans download, search, and map rendering.
+fn installed_default_data_reuses_the_bundle_and_searches_and_maps_offline() {
+    let temporary = tempfile::tempdir().unwrap();
+    let fixture = InstalledCliFixture::new(temporary.path());
+    clear_directory(&fixture.data_root);
+
+    let bundle_directory = fixture
+        .data_root
+        .join("out/countries/gpw-2020-gisco-2024/2");
+    let boundary = seed_default_country_bundle(&bundle_directory);
+    let raster = synthetic_tiff();
+    let terrain = raster.clone();
+    let vector = br#"{"type":"FeatureCollection","features":[]}"#.to_vec();
+    let places = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"NAME":"Fixture town","ADM0NAME":"Fixture","FEATURECLA":"Populated place","POP_MAX":1000000},"geometry":{"type":"Point","coordinates":[15,45]}}]}"#.to_vec();
+    let responses = BTreeMap::from([
+        ("population-count-2020-10arcmin".to_owned(), raster.clone()),
+        ("gisco-countries-2024-1m".to_owned(), boundary.clone()),
+        ("etopo-2022-60s".to_owned(), terrain.clone()),
+        ("natural-earth-10m-lakes-v5.0.0".to_owned(), vector.clone()),
+        (
+            "natural-earth-10m-rivers-lake-centerlines-v5.0.0".to_owned(),
+            vector.clone(),
+        ),
+        ("natural-earth-10m-roads-v5.0.0".to_owned(), vector.clone()),
+        ("populated-places-1to10m".to_owned(), places.clone()),
+    ]);
+    let mut catalog = LocalDatasetCatalog::start(responses);
+    update_installed_default_registry(
+        &fixture,
+        &catalog.url,
+        &raster,
+        &boundary,
+        &terrain,
+        &vector,
+        &places,
+    );
+    configure_default_bundle_remote(&fixture, "https://127.0.0.1:1/prepared");
+
+    let download = Command::new(&fixture.executable)
+        .current_dir(&fixture.unrelated)
+        .env("XDG_DATA_HOME", &fixture.xdg_data_home)
+        .args(["data", "get"])
+        .output()
+        .unwrap();
+    assert!(download.status.success(), "{download:?}");
+    assert_eq!(catalog.request_count(), 7);
+    let report: serde_json::Value = serde_json::from_slice(&download.stdout).unwrap();
+    assert_eq!(report["datasets"].as_array().unwrap().len(), 7);
+    assert!(report["country_bundle"]["bytes"].as_u64().unwrap() > 0);
+    assert!(bundle_directory.join("manifest.json").is_file());
+    assert!(
+        !fixture
+            .data_root
+            .join("data/population/population-count-2020-30arcsec.tif")
+            .exists()
+    );
+
+    let ledger = fixture.data_root.join("offline country ledger.json");
+    let search = Command::new(&fixture.executable)
+        .current_dir(&fixture.unrelated)
+        .env("XDG_DATA_HOME", &fixture.xdg_data_home)
+        .args([
+            "country",
+            "smallest",
+            "--country",
+            "XX",
+            "--share",
+            "50",
+            "--ledger",
+            ledger.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(search.status.success(), "{search:?}");
+    assert_eq!(catalog.request_count(), 7);
+    let search_document: serde_json::Value = serde_json::from_slice(&search.stdout).unwrap();
+    assert_eq!(search_document["document"], "country-smallest");
+    let input = fixture.unrelated.join("country result.json");
+    std::fs::write(&input, &search.stdout).unwrap();
+
+    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let python = r#"
+import json
+import socket
+import sys
+from pathlib import Path
+
+from population_circles.application.use_cases.render_map import (
+    RenderMapFileRequest,
+    render_file,
+)
+from population_circles.composition import render_map_collaborators
+from population_circles.documents.result_document import circle_of
+
+input_path, output_path, support_root, data_root, checkout = map(Path, sys.argv[1:6])
+document = json.loads(input_path.read_text(encoding="utf-8"))
+answer = circle_of(document)
+
+def refuse_network(*_args, **_kwargs):
+    raise AssertionError("map rendering made a network connection")
+
+socket.socket.connect = refuse_network
+socket.create_connection = refuse_network
+
+def refuse_checkout_data(event, arguments):
+    if event == "open" and arguments:
+        path = arguments[0]
+        if isinstance(path, (str, bytes)):
+            candidate = Path(path)
+            if candidate.is_absolute() and candidate.is_relative_to(checkout / "data"):
+                raise AssertionError(f"read checkout data: {candidate}")
+
+sys.addaudithook(refuse_checkout_data)
+collaborators = render_map_collaborators(support_root, data_root)
+layers = collaborators.load_layers(answer, None)
+assert layers.drawing.root == data_root
+render_file(
+    RenderMapFileRequest(input_path, output_path, "plate-carree"), collaborators
+)
+assert output_path.is_file()
+"#;
+    let output_map = fixture.unrelated.join("offline country map.png");
+    let rendered = Command::new("uv")
+        .current_dir(&fixture.unrelated)
+        .env("PYTHONPATH", workspace.join("python/src"))
+        .args([
+            "run",
+            "--offline",
+            "--project",
+            workspace.to_str().unwrap(),
+            "python",
+            "-c",
+            python,
+        ])
+        .arg(&input)
+        .arg(&output_map)
+        .arg(fixture.prefix.join("share/popcircles").to_str().unwrap())
+        .arg(&fixture.data_root)
+        .arg(&workspace)
+        .output()
+        .unwrap();
+    assert!(rendered.status.success(), "{rendered:?}");
+    assert!(output_map.is_file());
+    assert_eq!(catalog.request_count(), 7);
+    catalog.stop();
+}
+
+#[test]
+fn installed_default_data_reaches_https_bundle_fetch_and_publishes_nothing_on_reset() {
+    let temporary = tempfile::tempdir().unwrap();
+    let fixture = InstalledCliFixture::new(temporary.path());
+    clear_directory(&fixture.data_root);
+
+    let raster = synthetic_tiff();
+    let boundary = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"CNTR_ID":"XX","CNTR_NAME":"Fixture","NAME_ENGL":"Fixture"},"geometry":{"type":"Polygon","coordinates":[[[-50,-50],[50,-50],[50,70],[-50,70],[-50,-50]]]}}]}"#.to_vec();
+    let terrain = raster.clone();
+    let vector = br#"{"type":"FeatureCollection","features":[]}"#.to_vec();
+    let places = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"NAME":"Fixture town","ADM0NAME":"Fixture","FEATURECLA":"Populated place","POP_MAX":1000000},"geometry":{"type":"Point","coordinates":[15,45]}}]}"#.to_vec();
+    let responses = BTreeMap::from([
+        ("population-count-2020-10arcmin".to_owned(), raster.clone()),
+        ("gisco-countries-2024-1m".to_owned(), boundary.clone()),
+        ("etopo-2022-60s".to_owned(), terrain.clone()),
+        ("natural-earth-10m-lakes-v5.0.0".to_owned(), vector.clone()),
+        (
+            "natural-earth-10m-rivers-lake-centerlines-v5.0.0".to_owned(),
+            vector.clone(),
+        ),
+        ("natural-earth-10m-roads-v5.0.0".to_owned(), vector.clone()),
+        ("populated-places-1to10m".to_owned(), places.clone()),
+    ]);
+    let mut catalog = LocalDatasetCatalog::start(responses);
+    update_installed_default_registry(
+        &fixture,
+        &catalog.url,
+        &raster,
+        &boundary,
+        &terrain,
+        &vector,
+        &places,
+    );
+    let (remote, reached, tls_server) = https_reset_listener();
+    configure_default_bundle_remote(&fixture, &remote);
+
+    let download = Command::new(&fixture.executable)
+        .current_dir(&fixture.unrelated)
+        .env("XDG_DATA_HOME", &fixture.xdg_data_home)
+        .args(["data", "get"])
+        .output()
+        .unwrap();
+    assert!(!download.status.success(), "{download:?}");
+    assert_eq!(catalog.request_count(), 7);
+    tls_server.join().unwrap();
+    assert!(reached.load(Ordering::Relaxed));
+    let bundle_directory = fixture
+        .data_root
+        .join("out/countries/gpw-2020-gisco-2024/2");
+    assert!(!bundle_directory.exists());
+    let bundle_parent = bundle_directory.parent().unwrap();
+    assert!(std::fs::read_dir(bundle_parent).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".country-fetch-")
+    }));
+    catalog.stop();
+}
+
+#[test]
+fn installed_data_get_does_not_publish_failed_or_unverified_transfers() {
+    let cases = [
+        ("failed-status", 404, b"not found".as_slice(), 9, 9),
+        ("length-mismatch", 200, b"short".as_slice(), 5, 8),
+        ("checksum-mismatch", 200, b"wrong".as_slice(), 5, 5),
+        ("truncated", 200, b"part".as_slice(), 9, 9),
+        ("interrupted", 200, b"part".as_slice(), 9, 9),
+    ];
+
+    for (key, status, body, declared_length, expected_bytes) in cases {
+        let temporary = tempfile::tempdir().unwrap();
+        let fixture = InstalledCliFixture::new(temporary.path());
+        let valid_bytes = b"valid";
+        let expected_digest = if key == "checksum-mismatch" {
+            hex::encode(Sha256::digest(valid_bytes))
+        } else {
+            hex::encode(Sha256::digest(body))
+        };
+        let (url, server) =
+            local_dataset_response(status, body.to_vec(), declared_length, key == "interrupted");
+        let relative = format!("data/settlements/{key}.geojson");
+        let registered = fixture.prefix.join("share/popcircles/data/registry.toml");
+        let mut contents = std::fs::read_to_string(&registered).unwrap();
+        write!(
+            contents,
+            "\n[datasets.{key}]\nkind = \"settlement-vector\"\npath = \"{relative}\"\nbytes = {expected_bytes}\nsha256 = \"{expected_digest}\"\nfetch_url = \"{url}\"\nlicence = \"Fixture licence\"\nattribution = \"Fixture credit\"\n"
+        )
+        .unwrap();
+        std::fs::write(&registered, contents).unwrap();
+
+        let destination = fixture.data_root.join(relative);
+        let output = Command::new(&fixture.executable)
+            .current_dir(&fixture.unrelated)
+            .env("XDG_DATA_HOME", &fixture.xdg_data_home)
+            .args(["data", "get", "--dataset", key])
+            .output()
+            .unwrap();
+        server.join().unwrap();
+
+        assert!(!output.status.success(), "{key}: {output:?}");
+        assert!(!destination.exists(), "{key} published unverified bytes");
+        let parent = destination.parent().unwrap();
+        if parent.exists() {
+            assert_eq!(
+                std::fs::read_dir(parent).unwrap().count(),
+                1,
+                "{key} left staging files"
+            );
+        }
+    }
+}
+
+#[test]
+fn installed_data_get_preserves_an_existing_file_that_differs_from_the_registry() {
+    let temporary = tempfile::tempdir().unwrap();
+    let fixture = InstalledCliFixture::new(temporary.path());
+    let previous = b"previously verified bytes";
+    let replacement = b"new registered bytes";
+    let key = "changed-fixture";
+    let relative = format!("data/settlements/{key}.geojson");
+    let destination = fixture.data_root.join(&relative);
+    std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+    std::fs::write(&destination, previous).unwrap();
+
+    let registered = fixture.prefix.join("share/popcircles/data/registry.toml");
+    let mut contents = std::fs::read_to_string(&registered).unwrap();
+    write!(
+        contents,
+        "\n[datasets.{key}]\nkind = \"settlement-vector\"\npath = \"{relative}\"\nbytes = {}\nsha256 = \"{}\"\nfetch_url = \"http://127.0.0.1:1/unused\"\nlicence = \"Fixture licence\"\nattribution = \"Fixture credit\"\n",
+        replacement.len(),
+        hex::encode(Sha256::digest(replacement))
+    )
+    .unwrap();
+    std::fs::write(registered, contents).unwrap();
+
+    let output = Command::new(&fixture.executable)
+        .current_dir(&fixture.unrelated)
+        .env("XDG_DATA_HOME", &fixture.xdg_data_home)
+        .args(["data", "get", "--dataset", key])
+        .output()
+        .unwrap();
+
+    assert!(!output.status.success(), "{output:?}");
+    assert_eq!(std::fs::read(destination).unwrap(), previous);
 }
 
 fn write_relocation_inputs(data_root: &std::path::Path) {
