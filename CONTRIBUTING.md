@@ -237,7 +237,8 @@ declares.
    the expected tag and source commit. Run `mise run release:trust -- assets --directory DIR --bundle
    DIR/provenance.sigstore.json --tag vX.Y.Z --commit SHA` with
    `GH_REPO=turboBasic/PopCircles`. Publish only a draft whose run passed `authorize`
-   and attestation, then `gh release edit vX.Y.Z --draft=false`.
+   and attestation, then `gh release edit vX.Y.Z --draft=false`. The Homebrew tap in #61 may reference
+   these assets only after the published release makes them available.
 
 When a run fails, inspect release state before retrying; a lookup error does not establish absence.
 
