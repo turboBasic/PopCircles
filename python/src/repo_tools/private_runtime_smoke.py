@@ -1,3 +1,4 @@
+import argparse
 import hashlib
 import json
 import os
@@ -5,8 +6,10 @@ import platform
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import tomllib
+from dataclasses import dataclass
 from pathlib import Path
 from typing import NoReturn
 
@@ -22,6 +25,8 @@ _BOUNDARY_KEY = "private-runtime-fixture"
 _BOUNDARY_PATH = "data/boundaries/private-runtime-fixture.geojson"
 _TERRAIN_KEY = "private-runtime-terrain-fixture"
 _TERRAIN_PATH = "data/terrain/private-runtime-terrain-fixture.tif"
+_POPULATION_KEY = "private-runtime-population-fixture"
+_POPULATION_PATH = "data/population/private-runtime-population-fixture.tif"
 _EARTH_RADIUS_KM = 6371.0088
 _FIXTURE = {
     "type": "FeatureCollection",
@@ -36,6 +41,17 @@ _FIXTURE = {
         }
     ],
 }
+
+
+@dataclass(frozen=True)
+class SmokeContext:
+    prefix: Path
+    root: Path
+    support: Path
+    data_root: Path
+    working_directory: Path
+    profile: Path
+    environment: dict[str, str]
 
 
 def _fail(message: str) -> NoReturn:
@@ -67,7 +83,6 @@ def _run_frozen(
             cwd=working_directory,
             check=True,
         )
-        return
     if platform.system() == "Linux":
         docker = shutil.which("docker")
         if docker is None:
@@ -109,22 +124,28 @@ def _run_frozen(
             cwd=working_directory,
             check=True,
         )
-        return
     _fail(f"network isolation is not configured for {platform.system()}")
 
 
-def _stage_support(support_root: Path, boundary_text: str) -> None:
+def _stage_support(support_root: Path, boundary_text: str, *, use_existing: bool = False) -> None:
     data = support_root / "data"
     (data / "boundaries").mkdir(parents=True)
-    for name in ("config.toml", "presentation.toml", "registry.toml"):
-        shutil.copyfile(_ROOT / "data" / name, data / name)
-    shutil.copyfile(
-        _ROOT / "data/boundaries/coastline-1to110m.geojson",
-        data / "boundaries/coastline-1to110m.geojson",
-    )
+    if not use_existing:
+        for name in ("config.toml", "presentation.toml", "registry.toml"):
+            shutil.copyfile(_ROOT / "data" / name, data / name)
+        shutil.copyfile(
+            _ROOT / "data/boundaries/coastline-1to110m.geojson",
+            data / "boundaries/coastline-1to110m.geojson",
+        )
 
     config_path = data / "config.toml"
     config = config_path.read_text(encoding="utf-8")
+    config = re.sub(
+        r'(?m)^population_dataset\s*=\s*"[^"]+"$',
+        f'population_dataset = "{_POPULATION_KEY}"',
+        config,
+        count=1,
+    )
     config = re.sub(
         r'(?m)^country_combination\s*=\s*"[^"]+"$',
         'country_combination = "private-runtime-fixture"',
@@ -181,10 +202,29 @@ y_origin = 90.0
 x_step = 180.0
 y_step = -90.0
 nodata = -99999.0
+
+[datasets.{_POPULATION_KEY}]
+kind = "population-raster"
+path = "{_POPULATION_PATH}"
+bytes = 0
+sha256 = "{"0" * 64}"
+fetch_url = "https://example.invalid/private-runtime-population-fixture"
+source_url = "https://example.invalid/private-runtime-population-fixture-source"
+licence = "Test fixture"
+licence_url = "https://example.invalid/licence"
+attribution = "Fixture population"
+format = "GeoTIFF"
+width = 36
+height = 18
+origin_lat = 90.0
+origin_lon = -180.0
+lon_step = 10.0
+lat_step = -10.0
+epsg = 4326
+nodata = -3.402823e38
 """,
         encoding="utf-8",
     )
-    (data / _BOUNDARY_PATH.removeprefix("data/")).write_text(boundary_text, encoding="utf-8")
 
     presentation_path = data / "presentation.toml"
     presentation = presentation_path.read_text(encoding="utf-8")
@@ -197,7 +237,7 @@ nodata = -99999.0
     presentation_path.write_text(presentation, encoding="utf-8")
 
 
-def _stage_user_data(data_root: Path) -> None:
+def _stage_user_data(data_root: Path, support_root: Path, boundary_text: str) -> None:
     presentation = tomllib.loads((_ROOT / "data/presentation.toml").read_text(encoding="utf-8"))
     sources = presentation["map_sources"]
     registry = tomllib.loads((_ROOT / "data/registry.toml").read_text(encoding="utf-8"))
@@ -207,6 +247,9 @@ def _stage_user_data(data_root: Path) -> None:
         path = data_root / dataset["path"]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text('{"type":"FeatureCollection","features":[]}\n', encoding="utf-8")
+    boundary = data_root / _BOUNDARY_PATH
+    boundary.parent.mkdir(parents=True, exist_ok=True)
+    boundary.write_text(boundary_text, encoding="utf-8")
     terrain_path = data_root / _TERRAIN_PATH
     terrain_path.parent.mkdir(parents=True, exist_ok=True)
     with rasterio.open(
@@ -222,6 +265,33 @@ def _stage_user_data(data_root: Path) -> None:
         nodata=-99999.0,
     ) as dataset:
         dataset.write(np.full((2, 2), 100.0, dtype=np.float32), 1)
+    population_path = data_root / _POPULATION_PATH
+    population_path.parent.mkdir(parents=True, exist_ok=True)
+    with rasterio.open(
+        population_path,
+        "w",
+        driver="GTiff",
+        width=36,
+        height=18,
+        count=1,
+        dtype="float32",
+        crs="EPSG:4326",
+        transform=from_origin(-180.0, 90.0, 10.0, 10.0),
+        nodata=-3.402823e38,
+    ) as dataset:
+        dataset.write(np.arange(1, 649, dtype=np.float32).reshape((18, 36)), 1)
+    population_bytes = population_path.read_bytes()
+    registry_path = support_root / "data/registry.toml"
+    registry = registry_path.read_text(encoding="utf-8")
+    registry = registry.replace(
+        f'bytes = 0\nsha256 = "{"0" * 64}"\n'
+        'fetch_url = "https://example.invalid/private-runtime-population-fixture"',
+        f"bytes = {len(population_bytes)}\n"
+        f'sha256 = "{hashlib.sha256(population_bytes).hexdigest()}"\n'
+        'fetch_url = "https://example.invalid/private-runtime-population-fixture"',
+        1,
+    )
+    registry_path.write_text(registry, encoding="utf-8")
 
 
 def _assert_bundle_inventory(bundle: Path) -> None:
@@ -251,12 +321,13 @@ def _smoke_installed_rust_map(
     profile: Path,
     environment: dict[str, str],
 ) -> None:
-    built_cli = _ROOT / "build/target/release/popcircles"
-    if not built_cli.is_file():
-        _fail("release Rust CLI is missing; run `mise run build`")
     installed_cli = prefix / "bin/popcircles"
-    installed_cli.parent.mkdir(parents=True)
-    shutil.copy2(built_cli, installed_cli)
+    if not installed_cli.is_file():
+        built_cli = _ROOT / "build/target/release/popcircles"
+        if not built_cli.is_file():
+            _fail("release Rust CLI is missing; run `mise run build`")
+        installed_cli.parent.mkdir(parents=True)
+        shutil.copy2(built_cli, installed_cli)
 
     rust_input = root / "un-enriched Rust input.json"
     shutil.copyfile(fixture_document, rust_input)
@@ -284,7 +355,146 @@ def _smoke_installed_rust_map(
         _fail("installed Rust CLI map smoke output is not a PNG")
 
 
+def _smoke_release_archive(archive_path: Path) -> None:
+    boundary_text = json.dumps(_FIXTURE, separators=(",", ":")) + "\n"
+    with tempfile.TemporaryDirectory(prefix="popcircles release smoke ") as temporary:
+        root = Path(temporary)
+        prefix = root / "relocated complete installation with spaces"
+        prefix.mkdir()
+        with tarfile.open(archive_path, "r:gz") as archive:
+            archive.extractall(prefix, filter="data")
+        _assert_bundle_inventory(prefix / "libexec/popcircles-python")
+        support = prefix / "share/popcircles"
+        data_home = root / "user data home"
+        data_root = data_home / "popcircles"
+        unrelated = root / "working directory outside checkout"
+        unrelated.mkdir()
+        if unrelated.is_relative_to(_ROOT):
+            _fail("release smoke working directory must be outside the checkout")
+        empty_path = root / "empty path"
+        empty_home = root / "empty home"
+        empty_path.mkdir()
+        empty_home.mkdir()
+        profile = root / "deny network.sb"
+        environment = {
+            "HOME": str(empty_home),
+            "PATH": str(empty_path),
+            "XDG_DATA_HOME": str(data_home),
+        }
+        _stage_support(support, boundary_text, use_existing=True)
+        _stage_user_data(data_root, support, boundary_text)
+
+        context = SmokeContext(prefix, root, support, data_root, unrelated, profile, environment)
+        _smoke_saved_document(context)
+        cli = prefix / "bin/popcircles"
+        territory_share, result_path, image_path = _smoke_installed_search(cli, context)
+        print(f"installed search result: {result_path}")
+        print(f"fixture territory coverage: {territory_share}")
+        print(f"installed search map: valid PNG at {image_path}")
+        print("search ran from outside the checkout with an empty PATH and network denied")
+
+
+def _smoke_saved_document(context: SmokeContext) -> None:
+    document = context.root / "saved result.json"
+    document.write_text(json.dumps(_saved_fixture_document()), encoding="utf-8")
+    saved_map = context.root / "saved result map.png"
+    runtime = context.prefix / "libexec/popcircles-python/popcircles-python"
+    arguments = [
+        str(runtime),
+        "--document",
+        str(document),
+        "--support-root",
+        str(context.support),
+        "--data-root",
+        str(context.data_root),
+    ]
+    _run_frozen(
+        [arguments[0], "coverage", *arguments[1:]],
+        profile=context.profile,
+        root=context.root,
+        environment=context.environment,
+        cwd=context.working_directory,
+    )
+    updated = json.loads(document.read_text(encoding="utf-8"))
+    coverage = updated["result"].get("territory_share")
+    if not isinstance(coverage, (int, float)) or coverage <= 0:
+        _fail("saved-document coverage did not report positive fixture territory")
+    _run_frozen(
+        [arguments[0], "render", *arguments[1:], "--output", str(saved_map), "--no-coastlines"],
+        profile=context.profile,
+        root=context.root,
+        environment=context.environment,
+        cwd=context.working_directory,
+    )
+    if saved_map.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
+        _fail("saved-document render output is not a PNG")
+    print(f"saved-document coverage: {coverage}; render: valid PNG at {saved_map}")
+
+
+def _saved_fixture_document() -> dict[str, object]:
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "document": "circle",
+        "tool": "popcircles",
+        "tool_version": "0.1.0",
+        "earth_model": {"model": "sphere", "radius_km": _EARTH_RADIUS_KM},
+        "provenance": {"digest": "fixture", "decimation": 1, "dataset": _POPULATION_KEY},
+        "result": {
+            "requested": {"lat": 0.0, "lon": 0.0},
+            "centre": {"lat": 0.0, "lon": 0.0},
+            "row": 0,
+            "col": 0,
+            "radius_km": 800.0,
+            "population": 100.0,
+            "total_population": 1000.0,
+            "share_of_total": 0.1,
+        },
+    }
+
+
+def _smoke_installed_search(cli: Path, context: SmokeContext) -> tuple[float, Path, Path]:
+    _run_frozen(
+        [
+            str(cli),
+            "--log-level",
+            "error",
+            "most-populous",
+            "--dataset",
+            _POPULATION_KEY,
+            "--radius-km",
+            "800",
+            "--map",
+        ],
+        profile=context.profile,
+        root=context.root,
+        environment=context.environment,
+        cwd=context.working_directory,
+    )
+    stem = "most-populous-800km-600arcmin"
+    result_path = context.working_directory / f"{stem}.json"
+    image_path = context.working_directory / f"{stem}.png"
+    result = json.loads(result_path.read_text(encoding="utf-8"))
+    territory_share = result["result"].get("territory_share")
+    if not isinstance(territory_share, (float, int)) or territory_share <= 0:
+        _fail("installed search did not report positive fixture territory coverage")
+    if image_path.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
+        _fail("installed search map output is not a PNG")
+    if not result_path.is_relative_to(context.root) or not image_path.is_relative_to(context.root):
+        _fail("installed search wrote outputs outside the isolated fixture root")
+    if result_path.is_relative_to(context.prefix) or image_path.is_relative_to(context.prefix):
+        _fail("installed search wrote outputs inside the installation prefix")
+    if (context.prefix / "out").exists() or (context.prefix / "cache").exists():
+        _fail("installed search wrote user data inside the installation prefix")
+    return float(territory_share), result_path, image_path
+
+
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--archive", type=Path)
+    args = parser.parse_args()
+    if args.archive is not None:
+        _smoke_release_archive(args.archive)
+        return
     if not _BUNDLE.is_dir():
         _fail("private runtime bundle is missing; run `mise run package:python`")
     _assert_bundle_inventory(_BUNDLE)
@@ -307,10 +517,7 @@ def main() -> None:
         bundle.parent.mkdir(parents=True)
         shutil.copytree(_BUNDLE, bundle)
         _stage_support(support, boundary_text)
-        _stage_user_data(data_root)
-        boundary = data_root / _BOUNDARY_PATH
-        boundary.parent.mkdir(parents=True, exist_ok=True)
-        boundary.write_text(boundary_text, encoding="utf-8")
+        _stage_user_data(data_root, support, boundary_text)
         payload = {
             "schema_version": SCHEMA_VERSION,
             "document": "circle",
