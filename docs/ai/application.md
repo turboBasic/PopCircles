@@ -134,10 +134,12 @@ The search library has two clients: the CLI and the renderer. The renderer depen
 results; the CLI depends on the domain; the domain depends on neither client. Reversing one of these
 dependencies changes the architecture.
 
-Python coordinates workflows that combine Rust search and Python rendering
-([ADR 0014](../decisions/0014-python-orchestrates-above-the-result-document.md)). It also calculates
-geometric territory coverage from published circle answers and registered GISCO geometry, as the
-narrow exception recorded in [ADR 0020](../decisions/0020-python-calculates-territory-coverage.md).
+Rust coordinates installed-user workflows through private Python support, passing the library-owned
+published result document for territory coverage and rendering. Python does not call Rust back in
+these workflows; the maintainer Gallery keeps its separate Python-led workflow
+([ADR 0022](../decisions/0022-rust-coordinates-installed-user-workflows.md)). Python calculates
+geometric territory coverage from published circle answers and registered GISCO geometry, as recorded
+in [ADR 0020](../decisions/0020-python-calculates-territory-coverage.md).
 
 - **Keep Python dependency direction explicit.** `domain/` imports only the standard library and
   direct geometry dependencies. `application/` imports domain values and the external result contract,
