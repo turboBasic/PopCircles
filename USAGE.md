@@ -14,12 +14,13 @@ Downloads are explicit. From an installed CLI, fetch the default set with:
 popcircles data get
 ```
 
-The default includes the `population-count-2020-10arcmin` raster, the resolution-2 prepared
-`gpw-2020-gisco-2024` country bundle, and the five default map sources: `etopo-2022-60s`,
+The default includes the `population-count-2020-10arcmin` raster, the configured
+`gisco-countries-2024-1m` country boundary, the resolution-2 prepared `gpw-2020-gisco-2024` country
+bundle, and the five default map sources: `etopo-2022-60s`,
 `natural-earth-10m-lakes-v5.0.0`, `natural-earth-10m-rivers-lake-centerlines-v5.0.0`,
-`natural-earth-10m-roads-v5.0.0`, and `populated-places-1to10m`. The six registry files total
-550,486,332 bytes. The prepared bundle has 262 payloads totaling 1,901,371,072 bytes plus a
-196,321-byte manifest. The complete default set is 2,452,053,725 bytes (about 2.28 GiB).
+`natural-earth-10m-roads-v5.0.0`, and `populated-places-1to10m`. The seven registry files total
+609,364,793 bytes. The prepared bundle has 262 payloads totaling 1,901,371,072 bytes plus a
+196,321-byte manifest. The complete default set is 2,510,932,186 bytes (about 2.34 GiB).
 
 The CLI checks every registered file's byte length and SHA-256 before placing it under the user data
 root. Its output carries each registry file's licence and attribution, and the prepared bundle's

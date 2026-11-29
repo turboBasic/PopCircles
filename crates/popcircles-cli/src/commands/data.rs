@@ -28,7 +28,7 @@ pub(crate) fn get(roots: &RuntimePaths, dataset: Option<&str>) -> Result<String,
     let (combination, resolution) = configuration
         .combination(None, None)
         .map_err(|error| Failure::bad_input(error.to_string()))?;
-    let selection = default_selection(roots, &configuration, &registry)?;
+    let selection = default_selection(roots, &configuration, combination, &registry)?;
     let mut datasets = Vec::with_capacity(selection.len());
     for dataset in &selection {
         let report = get_registered(roots, &registry, dataset)?;
@@ -98,6 +98,7 @@ pub(crate) fn get(roots: &RuntimePaths, dataset: Option<&str>) -> Result<String,
 fn default_selection(
     roots: &RuntimePaths,
     configuration: &Configuration,
+    combination: &crate::config::Combination,
     registry: &Registry,
 ) -> Result<Vec<String>, Failure> {
     let text =
@@ -108,6 +109,13 @@ fn default_selection(
         Failure::bad_input(format!("map dataset defaults are invalid: {error}"))
     })?;
     let mut datasets = BTreeSet::from([configuration.default_population_dataset.clone()]);
+    let boundary_dataset = combination
+        .boundary_source
+        .strip_prefix("dataset:")
+        .ok_or_else(|| {
+            Failure::bad_input("the default country combination must use a registered boundary")
+        })?;
+    datasets.insert(boundary_dataset.to_owned());
     datasets.extend(presentation.map_sources.fetchable_defaults());
 
     for dataset in &datasets {
@@ -339,15 +347,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_selection_uses_only_the_coarse_raster_and_default_map_sources() {
+    fn default_selection_includes_the_configured_boundary_and_default_map_sources() {
         let roots = RuntimePaths::discover();
         let configuration = Configuration::load_with_roots(None, &roots).unwrap();
+        let (combination, _) = configuration.combination(None, None).unwrap();
         let registry = Registry::load_with_roots(&roots.registry_path(), &roots).unwrap();
-        let selected = default_selection(&roots, &configuration, &registry).unwrap();
+        let selected = default_selection(&roots, &configuration, combination, &registry).unwrap();
         assert_eq!(
             selected,
             [
                 "etopo-2022-60s",
+                "gisco-countries-2024-1m",
                 "natural-earth-10m-lakes-v5.0.0",
                 "natural-earth-10m-rivers-lake-centerlines-v5.0.0",
                 "natural-earth-10m-roads-v5.0.0",
@@ -380,6 +390,6 @@ mod tests {
             assert!(metadata.attribution.is_some());
             bytes = bytes.checked_add(row_bytes).unwrap();
         }
-        assert_eq!(bytes, 550_486_332);
+        assert_eq!(bytes, 609_364_793);
     }
 }
