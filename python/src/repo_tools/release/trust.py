@@ -144,7 +144,7 @@ def allowed_signers(directory: Path) -> Path:
     return signers
 
 
-def authorize_tag(repo: str, tag: str, commit: str) -> None:
+def authorize_tag(repo: str, tag: str, commit: str, *, require_absent_release: bool = True) -> None:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         refuse("GH_REPO must name owner/repository")
     if not tag.startswith("v") or run("git", "check-ref-format", f"refs/tags/{tag}").returncode:
@@ -200,7 +200,8 @@ def authorize_tag(repo: str, tag: str, commit: str) -> None:
             oid,
             cwd=git_dir,
         )
-    require_absent(repo, tag)
+    if require_absent_release:
+        require_absent(repo, tag)
 
 
 def read_payloads(directory: Path, allow: frozenset[str] = frozenset()) -> dict[str, Path]:
