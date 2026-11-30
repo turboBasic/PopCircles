@@ -3,11 +3,39 @@ from typing import Annotated
 
 import typer
 
-from repo_tools.release import homebrew as homebrew_impl, smoke as smoke_impl, trust as trust_impl
+from repo_tools.release import (
+    homebrew as homebrew_impl,
+    publish as publish_impl,
+    smoke as smoke_impl,
+    trust as trust_impl,
+)
 
 app = typer.Typer(no_args_is_help=True)
 trust_app = typer.Typer(no_args_is_help=True)
 app.add_typer(trust_app, name="trust")
+
+
+@app.command("publish")
+def release_publish(
+    tag: Annotated[str, typer.Option("--tag")],
+    notes_file: Annotated[Path, typer.Option("--notes-file")],
+    verified_email: Annotated[str, typer.Option("--verified-email")],
+    key_item: Annotated[str, typer.Option("--key-item")],
+) -> None:
+    raise typer.Exit(
+        publish_impl.main(
+            [
+                "--tag",
+                tag,
+                "--notes-file",
+                str(notes_file),
+                "--verified-email",
+                verified_email,
+                "--key-item",
+                key_item,
+            ]
+        )
+    )
 
 
 @app.command("smoke")
