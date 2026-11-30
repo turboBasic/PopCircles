@@ -8,10 +8,14 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
 import tomllib
 from dataclasses import dataclass
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import NoReturn
+from urllib.request import urlopen
 
 import numpy as np
 import rasterio
@@ -453,6 +457,157 @@ def _smoke_release_archive(archive_path: Path) -> None:
         print("search ran from outside the checkout with an empty PATH and network denied")
 
 
+def _smoke_installed_prefix(prefix: Path) -> None:
+    prefix = prefix.resolve(strict=True)
+    cli = prefix / "bin/popcircles"
+    runtime = prefix / "libexec/popcircles-python/popcircles-python"
+    support = prefix / "share/popcircles"
+    if not cli.is_file() or not os.access(cli, os.X_OK):
+        _fail("installed Homebrew prefix does not expose executable bin/popcircles")
+    if not runtime.is_file() or not os.access(runtime, os.X_OK):
+        _fail("installed Homebrew prefix is missing its private Python runtime")
+    if not (support / "data/registry.toml").is_file():
+        _fail("installed Homebrew prefix is missing registered support resources")
+    exposed = sorted(path.name for path in (prefix / "bin").iterdir())
+    if exposed != ["popcircles"]:
+        _fail(f"Homebrew formula exposed unexpected commands: {exposed}")
+
+    support_files = ("config.toml", "presentation.toml", "registry.toml")
+    originals = {name: (support / "data" / name).read_bytes() for name in support_files}
+    try:
+        with tempfile.TemporaryDirectory(prefix="popcircles Homebrew smoke ") as temporary:
+            root = Path(temporary)
+            home = root / "empty home"
+            data_home = root / "user data"
+            data_root = data_home / "popcircles"
+            work = root / "unrelated working directory"
+            server_root = root / "fixture server"
+            for directory in (home, data_home, work, server_root):
+                directory.mkdir()
+            boundary_text = json.dumps(_FIXTURE, separators=(",", ":")) + "\n"
+            _stage_support(support, boundary_text, use_existing=True)
+            _stage_user_data(data_root, support, boundary_text)
+            _download_fixture_population(data_root, support, server_root)
+            environment = {
+                "HOME": str(home),
+                "PATH": str(root / "empty path"),
+                "XDG_DATA_HOME": str(data_home),
+            }
+            Path(environment["PATH"]).mkdir()
+            world = _installed_world_search(cli, work, environment)
+            country = _installed_country_search(cli, work, environment)
+            _assert_installed_outputs(prefix, data_root, (world[1], world[2], country[1]))
+            print(f"world territory coverage: {world[0]}; country territory coverage: {country[0]}")
+            print(f"installed map: valid PNG at {world[2]}")
+            print(
+                "only popcircles is exposed; runtime and support data are under the formula prefix"
+            )
+    finally:
+        for name, contents in originals.items():
+            (support / "data" / name).write_bytes(contents)
+
+
+def _download_fixture_population(data_root: Path, support: Path, server_root: Path) -> None:
+    population_path = data_root / _POPULATION_PATH
+    served_population = server_root / "population.tif"
+    shutil.move(population_path, served_population)
+    handler = partial(SimpleHTTPRequestHandler, directory=str(server_root))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_port}/population.tif"
+        with urlopen(url, timeout=10) as response:
+            downloaded = response.read()
+        population_path.parent.mkdir(parents=True, exist_ok=True)
+        population_path.write_bytes(downloaded)
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+    registry = tomllib.loads((support / "data/registry.toml").read_text(encoding="utf-8"))
+    metadata = registry["datasets"][_POPULATION_KEY]
+    digest = hashlib.sha256(downloaded).hexdigest()
+    if len(downloaded) != metadata["bytes"] or digest != metadata["sha256"]:
+        _fail("locally downloaded fixture population raster failed its registered checks")
+    print(f"installed fixture download: {len(downloaded)} bytes, SHA-256 {digest}")
+
+
+def _installed_world_search(
+    cli: Path, work: Path, environment: dict[str, str]
+) -> tuple[float, Path, Path]:
+    output = work / "world result.json"
+    image = work / "world result.png"
+    subprocess.run(
+        [
+            str(cli),
+            "--log-level",
+            "error",
+            "most-populous",
+            "--dataset",
+            _POPULATION_KEY,
+            "--radius-km",
+            "800",
+            "--map",
+            "--output",
+            str(output),
+            "--map-output",
+            str(image),
+        ],
+        cwd=work,
+        env=environment,
+        check=True,
+    )
+    result = json.loads(output.read_text(encoding="utf-8"))
+    coverage = result["result"].get("territory_share")
+    if not isinstance(coverage, (int, float)) or coverage <= 0:
+        _fail("installed world search did not report positive fixture territory coverage")
+    return float(coverage), output, image
+
+
+def _installed_country_search(
+    cli: Path, work: Path, environment: dict[str, str]
+) -> tuple[float, Path]:
+    output = work / "country result.json"
+    with output.open("w", encoding="utf-8") as stream:
+        subprocess.run(
+            [
+                str(cli),
+                "--log-level",
+                "error",
+                "country",
+                "smallest",
+                "--combination",
+                "private-runtime-fixture",
+                "--country",
+                "ZZ",
+                "--share",
+                "50",
+            ],
+            cwd=work,
+            env=environment,
+            stdout=stream,
+            check=True,
+        )
+    result = json.loads(output.read_text(encoding="utf-8"))
+    coverage = result["result"]["circle"].get("territory_share")
+    if not isinstance(coverage, (int, float)) or coverage <= 0:
+        _fail("installed country search did not report positive fixture territory coverage")
+    return float(coverage), output
+
+
+def _assert_installed_outputs(prefix: Path, data_root: Path, outputs: tuple[Path, ...]) -> None:
+    for path in (data_root, *outputs):
+        if path.resolve().is_relative_to(prefix):
+            _fail(f"Homebrew smoke wrote user data or output inside the formula prefix: {path}")
+    images = [path for path in outputs if path.suffix == ".png"]
+    for image in images:
+        if image.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
+            _fail(f"installed map output is not a PNG: {image}")
+    if (prefix / "out").exists() or (prefix / "cache").exists():
+        _fail("Homebrew smoke wrote caches inside the formula prefix")
+
+
 def _smoke_saved_document(context: SmokeContext) -> None:
     document = context.root / "saved result.json"
     document.write_text(json.dumps(_saved_fixture_document()), encoding="utf-8")
@@ -550,7 +705,11 @@ def _smoke_installed_search(cli: Path, context: SmokeContext) -> tuple[float, Pa
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--archive", type=Path)
+    parser.add_argument("--installed-prefix", type=Path)
     args = parser.parse_args()
+    if args.installed_prefix is not None:
+        _smoke_installed_prefix(args.installed_prefix)
+        return
     if args.archive is not None:
         _smoke_release_archive(args.archive)
         return
