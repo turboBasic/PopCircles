@@ -12,13 +12,13 @@ node = "26.13.1"
 # runs no postinstall. `aqua:anomalyco/opencode` fetches the platform binary directly. Pinned exactly,
 # where most tools here take `latest` — this one decides what a workflow does, not whether a file is
 # formatted, so a moving version would produce a run nobody could reproduce.
-opencode = "2.3.2"
+opencode = "2.4.2"
 "pipx:lizard" = "1.26.1"
 prek = "0.5.12"
 python = "3.15.2"
 # clippy and rustfmt are named explicitly because CI's default profile omits them; rust-src
 # gives rust-analyzer the standard library sources for the same pinned toolchain.
-rust = { version = "1.100.0", components = ["clippy", "rustfmt", "rust-src"] }
+rust = { version = "1.100.1", components = ["clippy", "rustfmt", "rust-src"] }
 shellcheck = "0.11.0"
 taplo = "0.10.0"
 uv = "0.13.10"
