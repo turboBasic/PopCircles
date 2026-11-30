@@ -12,7 +12,7 @@ world's population?*
 **Status:** Search and map generation work; broader validation is still in progress. Long searches can
 resume after interruption. See [Validation][validation] for the half-world result.
 
-## Getting started
+## Development setup (from a checkout)
 
 ```sh
 mise run setup      # toolchains, dependencies, git hooks
@@ -33,7 +33,18 @@ place, so a truncated download is refused rather than parsed:
 
 ## Install
 
-Download the binary for your platform from [GitHub Releases][releases]:
+Install with Homebrew on Apple silicon macOS 15 or later, or x86-64 Ubuntu 24.04 or later
+(glibc 2.39). Homebrew installs the private Python runtime and supporting files; only the Rust
+`popcircles` executable is exposed as the application command:
+
+```sh
+brew install turboBasic/popcircles/popcircles
+```
+
+Follow the [first-run guide][usage] to download data and search for population circles. Homebrew is
+the tested installation route for these platforms.
+
+Alternatively, download the Rust binary for your platform from [GitHub Releases][releases]:
 
 | Asset | For |
 | --- | --- |
