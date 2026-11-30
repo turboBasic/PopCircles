@@ -84,6 +84,8 @@ Run `mise run smoke:python-runtime` after the package build. It checks the bundl
 the prefix to a path with spaces, runs coverage and map rendering against a small registered boundary
 fixture, and checks the updated result document and PNG. The frozen process runs without Python tools on
 `PATH`, from outside the checkout, and with network access denied on both target operating systems.
+Homebrew installs the complete versioned target archive rather than rebuilding either component
+([ADR 0023](../decisions/0023-homebrew-distributes-complete-release-archives.md)).
 
 ## Large input data
 

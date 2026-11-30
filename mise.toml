@@ -354,6 +354,11 @@ run = "uv run repo-tools release smoke"
 description = "Verify release authorization against the designated GitHub account"
 run = "uv run repo-tools release trust"
 
+# Stages a tap formula only after the public release assets and their attestations are verified.
+[tasks."homebrew:update"]
+description = "Stage a Homebrew formula from a verified published release"
+run = "uv run repo-tools release homebrew"
+
 # Not in `lint`, `test` or `ci`, and no later change can put it there: it reaches the network, and a CI
 # checkout deliberately has no raster.
 [tasks."data:get"]

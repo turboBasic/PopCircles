@@ -336,6 +336,14 @@ def test_existing_release_is_refused_during_authorization(
         authorize(repository)
 
 
+def test_published_release_tag_can_be_reverified_without_absence_check(
+    repository: Repository,
+) -> None:
+    rt.authorize_tag(REPO, TAG, repository.commit, require_absent_release=False)
+    assert any("verify-tag" in command for command in repository.commands)
+    assert not any(command[:3] == ("gh", "api", "graphql") for command in repository.commands)
+
+
 def test_read_only_draft_error_is_refused_by_the_tag_cli(
     repository: Repository, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

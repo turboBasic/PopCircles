@@ -3,7 +3,7 @@ from typing import Annotated
 
 import typer
 
-from repo_tools.release import smoke as smoke_impl, trust as trust_impl
+from repo_tools.release import homebrew as homebrew_impl, smoke as smoke_impl, trust as trust_impl
 
 app = typer.Typer(no_args_is_help=True)
 trust_app = typer.Typer(no_args_is_help=True)
@@ -13,6 +13,14 @@ app.add_typer(trust_app, name="trust")
 @app.command("smoke")
 def smoke_command(ref: str | None = None) -> None:
     raise typer.Exit(smoke_impl.main([ref] if ref is not None else []))
+
+
+@app.command("homebrew")
+def homebrew_update(
+    tag: Annotated[str, typer.Option("--tag")],
+    tap: Annotated[Path, typer.Option("--tap")],
+) -> None:
+    raise typer.Exit(homebrew_impl.main(["--tag", tag, "--tap", str(tap)]))
 
 
 @trust_app.command("tag")
