@@ -1,5 +1,6 @@
 import base64
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Never
@@ -14,6 +15,18 @@ VERSION = "0.4.0"
 KEY_DATA = base64.b64encode(b"fixture").decode()
 
 
+def fake_socket(_: Path) -> bool:
+    return True
+
+
+def ignore_release(*_args: str) -> None:
+    return None
+
+
+def ignore_tag(*_args: str) -> None:
+    return None
+
+
 def fail_unexpected(arguments: tuple[str, ...]) -> Never:
     raise AssertionError(arguments)
 
@@ -25,13 +38,17 @@ def preflight_state(
     notes = tmp_path / "notes.md"
     notes.write_text("Compatibility notes\n", encoding="utf-8")
     monkeypatch.setenv("SSH_AUTH_SOCK", str(tmp_path / "agent.sock"))
-    monkeypatch.setattr(Path, "is_socket", lambda _: True)
-    monkeypatch.setattr(rp.shutil, "which", lambda _: "/usr/bin/fake")
+    monkeypatch.setattr(Path, "is_socket", fake_socket)
+
+    def fake_which(_: str) -> str:
+        return "/usr/bin/fake"
+
+    monkeypatch.setattr(shutil, "which", fake_which)
     calls: list[tuple[str, ...]] = []
 
     def run(*arguments: str) -> subprocess.CompletedProcess[str]:
         calls.append(arguments)
-        stdout = {
+        responses: dict[tuple[str, ...], str] = {
             ("cargo", "metadata", "--format-version", "1", "--no-deps"): json.dumps(
                 {"packages": [{"name": "popcircles-cli", "version": VERSION}]}
             ),
@@ -41,12 +58,13 @@ def preflight_state(
             ("git", "rev-parse", "origin/main"): COMMIT,
             ("git", "ls-remote", "origin", "refs/heads/main"): f"{COMMIT}\trefs/heads/main",
             ("git", "ls-remote", "origin", "refs/tags/v0.4.0"): "",
-        }.get(arguments, "")
+        }
+        stdout = responses.get(arguments, "")
         returncode = 1 if arguments[:3] == ("git", "show-ref", "--verify") else 0
         return subprocess.CompletedProcess(arguments, returncode, stdout, "")
 
     monkeypatch.setattr(rp, "run", run)
-    monkeypatch.setattr(rt, "require_absent", lambda *_: None)
+    monkeypatch.setattr(rt, "require_absent", ignore_release)
     return calls, notes
 
 
@@ -196,53 +214,79 @@ def test_smoke_precedes_signed_tag_and_only_that_tag_is_pushed(
     private = "-----BEGIN OPENSSH PRIVATE KEY-----"
     events: list[str] = []
     calls: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
-    monkeypatch.setattr(Path, "is_socket", lambda _: True)
+    monkeypatch.setattr(Path, "is_socket", fake_socket)
     monkeypatch.setattr(rp, "require_clean_main", lambda: events.append("source") or COMMIT)
-    monkeypatch.setattr(rp, "require_no_tag", lambda _: events.append("tag absence"))
-    monkeypatch.setattr(rt, "require_absent", lambda *_: events.append("release absence"))
+
+    def no_tag(_tag: str) -> None:
+        events.append("tag absence")
+
+    def no_release(_repo: str, _tag: str) -> None:
+        events.append("release absence")
+
+    monkeypatch.setattr(rp, "require_no_tag", no_tag)
+    monkeypatch.setattr(rt, "require_absent", no_release)
+    signed_key = " ".join(public.split(" ", 2)[:2])
+    signing_command = (
+        "git",
+        "-c",
+        "gpg.format=ssh",
+        "-c",
+        f"user.signingkey=key::{signed_key}",
+        "-c",
+        "user.email=maintainer@example.test",
+        "tag",
+        "-s",
+        "-m",
+        "Release v0.4.0",
+        "v0.4.0",
+        COMMIT,
+    )
+    responses: dict[tuple[str, ...], subprocess.CompletedProcess[str]] = {
+        ("mise", "run", "release:smoke"): subprocess.CompletedProcess(
+            ["mise"], 0, "smoke complete", ""
+        ),
+        (
+            "op",
+            "item",
+            "get",
+            "Release key",
+            "--fields",
+            "label=public key",
+        ): subprocess.CompletedProcess(["op"], 0, public, ""),
+        signing_command: subprocess.CompletedProcess(["git"], 0, "", ""),
+        ("git", "cat-file", "-t", "refs/tags/v0.4.0"): subprocess.CompletedProcess(
+            ["git"], 0, "tag", ""
+        ),
+        ("git", "rev-parse", "refs/tags/v0.4.0^{}"): subprocess.CompletedProcess(
+            ["git"], 0, COMMIT, ""
+        ),
+        ("git", "push", "origin", "refs/tags/v0.4.0"): subprocess.CompletedProcess(
+            ["git"], 0, "", "remote: warning: bypass allowed"
+        ),
+    }
 
     def run(*arguments: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         calls.append((arguments, env))
-        result = subprocess.CompletedProcess(arguments, 1, "", "unexpected")
-        if arguments == ("mise", "run", "release:smoke"):
-            events.append("smoke")
-            result = subprocess.CompletedProcess(arguments, 0, "smoke complete", "")
-        elif arguments[:3] == ("op", "item", "get"):
-            events.append("op public key")
-            assert arguments == (
-                "op",
-                "item",
-                "get",
-                "Release key",
-                "--fields",
-                "label=public key",
-            )
-            result = subprocess.CompletedProcess(arguments, 0, public, "")
-        elif arguments[:2] == ("ssh-keygen", "-l"):
+        if arguments[:2] == ("ssh-keygen", "-l"):
             assert Path(arguments[-1]).read_text(encoding="utf-8").startswith("ssh-ed25519 ")
             events.append("key validation")
-            result = subprocess.CompletedProcess(arguments, 0, "fingerprint", "")
-        elif arguments[:2] == ("git", "-c") and "tag" in arguments:
+            return subprocess.CompletedProcess(arguments, 0, "fingerprint", "")
+        if arguments == signing_command:
             events.append("sign tag")
-            signing_key = f"user.signingkey=key::ssh-ed25519 {KEY_DATA}"
-            assert signing_key in arguments
-            assert "user.email=maintainer@example.test" in arguments
-            assert arguments[-2:] == ("v0.4.0", COMMIT)
             assert env is not None
             assert env["SSH_AUTH_SOCK"] == str(tmp_path)
             assert env["GIT_COMMITTER_EMAIL"] == "maintainer@example.test"
             assert private not in repr(arguments)
-            result = subprocess.CompletedProcess(arguments, 0, "", "")
-        elif arguments == ("git", "cat-file", "-t", "refs/tags/v0.4.0"):
-            result = subprocess.CompletedProcess(arguments, 0, "tag", "")
-        elif arguments == ("git", "rev-parse", "refs/tags/v0.4.0^{}"):
-            result = subprocess.CompletedProcess(arguments, 0, COMMIT, "")
-        elif arguments == ("git", "push", "origin", "refs/tags/v0.4.0"):
-            events.append("push tag")
-            result = subprocess.CompletedProcess(
-                arguments, 0, "", "remote: warning: bypass allowed"
-            )
-        else:
+        labels: dict[tuple[str, ...], str] = {
+            ("mise", "run", "release:smoke"): "smoke",
+            ("op", "item", "get", "Release key", "--fields", "label=public key"): "op public key",
+            signing_command: "sign tag",
+            ("git", "push", "origin", "refs/tags/v0.4.0"): "push tag",
+        }
+        if arguments in labels and arguments != signing_command:
+            events.append(labels[arguments])
+        result = responses.get(arguments)
+        if result is None:
             fail_unexpected(arguments)
         return result
 
@@ -299,10 +343,10 @@ def test_missing_or_invalid_public_key_prevents_tag_creation(
     monkeypatch: pytest.MonkeyPatch, value: str, tmp_path: Path
 ) -> None:
     calls: list[tuple[str, ...]] = []
-    monkeypatch.setattr(Path, "is_socket", lambda _: True)
+    monkeypatch.setattr(Path, "is_socket", fake_socket)
     monkeypatch.setattr(rp, "require_clean_main", lambda: COMMIT)
-    monkeypatch.setattr(rp, "require_no_tag", lambda _: None)
-    monkeypatch.setattr(rt, "require_absent", lambda *_: None)
+    monkeypatch.setattr(rp, "require_no_tag", ignore_tag)
+    monkeypatch.setattr(rt, "require_absent", ignore_release)
 
     def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(arguments)
@@ -324,10 +368,10 @@ def test_failed_tag_push_is_reported_without_cleanup_or_retry(
 ) -> None:
     events: list[str] = []
     public = f"ssh-ed25519 {KEY_DATA}"
-    monkeypatch.setattr(Path, "is_socket", lambda _: True)
+    monkeypatch.setattr(Path, "is_socket", fake_socket)
     monkeypatch.setattr(rp, "require_clean_main", lambda: COMMIT)
-    monkeypatch.setattr(rp, "require_no_tag", lambda _: None)
-    monkeypatch.setattr(rt, "require_absent", lambda *_: None)
+    monkeypatch.setattr(rp, "require_no_tag", ignore_tag)
+    monkeypatch.setattr(rt, "require_absent", ignore_release)
 
     def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         result = subprocess.CompletedProcess(arguments, 1, "", "unexpected")
