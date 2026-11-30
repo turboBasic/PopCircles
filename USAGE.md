@@ -6,6 +6,40 @@ detail.
 [`PERFORMANCE.md`][performance] explains speed, memory and precision trade-offs, table and ledger reuse,
 and search spacing.
 
+## First run with Homebrew
+
+Run these commands from the directory where you want your result files. The default data download is
+2,510,932,186 bytes (about 2.34 GiB); it is explicit, and queries never download data:
+
+```sh
+popcircles data get
+popcircles most-populous --radius-km 1000
+popcircles most-populous --radius-km 1000 --map \
+  --output first-circle.json --map-output first-circle.png
+popcircles map --input first-circle.json --output first-circle-copy.png
+```
+
+The numeric query prints prettified JSON. It builds or reuses a local search table from downloaded
+data. The combined command saves its coverage-enriched JSON and map; the final command renders that
+saved result again. Without `--output` or `--map-output`, both files are created in the current
+directory with names derived from the query. Result and map commands refuse to overwrite existing
+output files. Downloaded data, search caches and resume ledgers stay outside the Homebrew prefix, under
+`~/Library/Application Support/popcircles` on macOS or `~/.local/share/popcircles` on Linux. Setting
+`XDG_DATA_HOME` selects another data root, with `popcircles` added beneath it; `--cache` and `--ledger`
+select explicit cache and ledger paths. The current directory is the default for requested JSON and
+PNG files, with `--output` and `--map-output` selecting other destinations.
+
+World queries default to the 10-arcminute population raster. For a finer 30 arc-second source, download
+it explicitly with `popcircles data get --dataset population-count-2020-30arcsec`, then pass
+`--dataset population-count-2020-30arcsec` to the query; `--decimate` trades detail for speed. Country
+searches default to prepared resolution 2; request finer resolution 1 with `--resolution 1`, after
+fetching that prepared data as directed by `popcircles country fetch` when needed.
+
+The `territory_share` field is the fraction of land area intersected by the circle, not its population
+share. Rendered maps include the source attribution required by the dataset licence; downloaded data
+also reports its licence and attribution. See [dataset provenance and credits](data/README.md) and the
+[search and map details](#circles) below.
+
 ## Installing data
 
 Downloads are explicit. From an installed CLI, fetch the default set with:
