@@ -71,9 +71,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-latest
+          - runner: macos-15
             triple: aarch64-apple-darwin
-          - runner: ubuntu-26.04
+          - runner: ubuntu-24.04
             triple: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -107,4 +107,70 @@ jobs:
             build/target/release/popcircles-${{ matrix.triple }}
             build/target/release/popcircles-${{ matrix.triple }}.sha256
           # A leg that built nothing must not reach publish as an empty upload.
+          if-no-files-found: error
+
+  assemble:
+    needs: [package-python, build]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            triple: aarch64-apple-darwin
+          - runner: ubuntu-24.04
+            triple: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+
+      - name: Sync Python tooling
+        run: uv sync --locked
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: popcircles-${{ matrix.triple }}
+          path: build/components
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: popcircles-python-${{ matrix.triple }}
+          path: build/components
+
+      - name: Assemble the complete target archive
+        env:
+          TRIPLE: ${{ matrix.triple }}
+        run: |
+          uv run --locked python -m repo_tools.release.artifacts \
+            --triple "$TRIPLE" \
+            --input-directory build/components \
+            --support-root data \
+            --output-directory build/release-artifacts
+          mkdir -p build/release-assets
+          cp "build/components/popcircles-$TRIPLE" build/release-assets/
+          cp "build/components/popcircles-$TRIPLE.sha256" build/release-assets/
+          cp "build/release-artifacts/popcircles-$TRIPLE.tar.gz" build/release-assets/
+          cp "build/release-artifacts/popcircles-$TRIPLE.tar.gz.sha256" build/release-assets/
+          expected=$(printf '%s\n' \
+            "popcircles-$TRIPLE" \
+            "popcircles-$TRIPLE.sha256" \
+            "popcircles-$TRIPLE.tar.gz" \
+            "popcircles-$TRIPLE.tar.gz.sha256" | sort)
+          actual=$(find build/release-assets -maxdepth 1 -type f -exec basename {} \; | sort)
+          test "$actual" = "$expected"
+          tar -tzf "build/release-artifacts/popcircles-$TRIPLE.tar.gz"
+          mkdir -p build/extracted-release
+          tar -xzf "build/release-artifacts/popcircles-$TRIPLE.tar.gz" -C build/extracted-release
+          build/extracted-release/bin/popcircles --version
+          uv run --locked python -m repo_tools.private_runtime_smoke \
+            --archive "build/release-artifacts/popcircles-$TRIPLE.tar.gz"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: popcircles-final-${{ matrix.triple }}
+          path: build/release-assets/
           if-no-files-found: error

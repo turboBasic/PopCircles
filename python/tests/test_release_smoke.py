@@ -19,7 +19,18 @@ def subjects(found: list[str]) -> list[str]:
 
 def test_the_expected_artifacts_are_the_build_matrix() -> None:
     triples = re.findall(r"^\s*triple:\s*(\S+)$", workflow("build-binaries.yml"), re.MULTILINE)
-    assert set(rs.ARTIFACTS) == {f"popcircles-{triple}" for triple in triples}
+    assert set(rs.ARTIFACTS) == {f"popcircles-final-{triple}" for triple in triples}
+
+
+def test_complete_archives_use_the_documented_native_build_floors() -> None:
+    jobs = jobs_of(workflow("build-binaries.yml"))
+    assert "runner: macos-15\n            triple: aarch64-apple-darwin" in jobs["build"]
+    assert "runner: ubuntu-24.04\n            triple: x86_64-unknown-linux-gnu" in jobs["build"]
+    assert "needs: [package-python, build]" in jobs["assemble"]
+    assert "uv run --locked python -m repo_tools.release.artifacts" in jobs["assemble"]
+    assert "name: popcircles-final-${{ matrix.triple }}" in jobs["assemble"]
+    assert 'tar -xzf "build/release-artifacts/popcircles-$TRIPLE.tar.gz"' in jobs["assemble"]
+    assert "build/extracted-release/bin/popcircles --version" in jobs["assemble"]
 
 
 def test_the_smoke_dispatches_the_workflow_this_script_watches() -> None:
@@ -143,7 +154,7 @@ def test_the_attest_job_names_each_payload_subject() -> None:
 
 def test_attest_downloads_only_the_current_runs_build_artifacts() -> None:
     download = action_step(jobs_of(workflow("release.yml"))["attest"], "actions/download-artifact")
-    assert "          pattern: popcircles-*\n" in download
+    assert "          pattern: popcircles-final-*\n" in download
     assert "          merge-multiple: true\n" in download
     assert "          path: dist\n" in download
     assert not re.search(

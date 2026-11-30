@@ -117,6 +117,7 @@ allclose
 altdeg
 anstream
 anstyle
+arcname
 arrowprops
 arrowstyle
 autouse
@@ -145,6 +146,7 @@ getgid
 getpid
 getpixel
 getuid
+gname
 gridlines
 hillshade
 horizontalalignment
