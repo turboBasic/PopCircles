@@ -252,6 +252,26 @@ When a run fails, inspect release state before retrying; a lookup error does not
   tag — a tag that moves lies to everyone who already fetched it. Publishing the draft is therefore the
   one step in this sequence that cannot be taken back, which is why it is yours and not the workflow's.
 
+### Updating the Homebrew tap
+
+Only stage a tap change after the maintainer has published the verified GitHub release. From a PopCircles
+checkout, point the updater at a local clone of `turboBasic/homebrew-popcircles`:
+
+```sh
+mise run homebrew:update -- --tag vX.Y.Z --tap /path/to/homebrew-popcircles
+```
+
+The updater refuses an absent, mismatched, or draft release. It verifies the annotated signed tag against
+the repository's trusted signing keys and source commit, checks the complete nine-asset inventory,
+validates Sigstore provenance for the release payloads, and confirms the archive checksums before
+writing `Formula/popcircles.rb`. The generated formula contains only the Apple Silicon macOS and x86-64
+Linux archives. The command writes the formula in the local checkout; it does not push or merge it.
+
+Review the formula diff and open a tap pull request. Merge only after the tap's native Homebrew audit,
+install, and formula test pass on macOS 15 and Ubuntu 24.04, and the PopCircles installed-workflow smoke
+passes on both platforms. The release publication and tap review remain separate maintainer-controlled
+steps; never point the tap at a draft or unverified asset.
+
 ### Verifying a downloaded release
 
 Each release includes eight payload files — a standalone binary, its `.sha256` checksum, a complete

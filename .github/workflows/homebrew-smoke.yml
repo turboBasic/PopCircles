@@ -1,0 +1,61 @@
+name: Homebrew install smoke
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/homebrew-smoke.yml
+      - python/src/repo_tools/private_runtime_smoke.py
+      - python/src/repo_tools/release/homebrew.py
+      - crates/popcircles-cli/**
+      - data/**
+  workflow_dispatch:
+    inputs:
+      tap_ref:
+        description: Homebrew tap branch or commit to validate
+        required: true
+        default: formula/popcircles-v0.4.0
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  install-smoke:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04]
+    env:
+      TAP_REF: ${{ github.event.inputs.tap_ref || 'formula/popcircles-v0.4.0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Homebrew
+        uses: Homebrew/actions/setup-homebrew@61b401267256bb9c047d6d1481b176d5772a0ba7 # 2026.11.23.1
+        with:
+          core: false
+          cask: false
+
+      - name: Select the tap candidate
+        run: |
+          brew tap turboBasic/popcircles
+          tap="$(brew --repo turboBasic/popcircles)"
+          git -C "$tap" fetch origin "$TAP_REF"
+          git -C "$tap" checkout --detach FETCH_HEAD
+          brew trust --formula turboBasic/popcircles/popcircles
+
+      - name: Install the tap formula
+        run: brew install --formula --force turboBasic/popcircles/popcircles
+
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+
+      - name: Prepare fixture tooling
+        run: uv sync --locked
+
+      - name: Exercise the installed application
+        run: uv run --locked python -m repo_tools.private_runtime_smoke --installed-prefix "$(brew --prefix popcircles)"

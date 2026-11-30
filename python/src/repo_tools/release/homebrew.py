@@ -75,21 +75,22 @@ def formula(version: str, mac_checksum: str, linux_checksum: str) -> str:
   desc "Population search and circle maps for PopCircles"
   homepage "https://github.com/turboBasic/PopCircles"
   license "MIT"
-  version "{version}"
 
   on_macos do
     on_arm do
-      url "{GITHUB_URL}/releases/download/v#{{version}}/popcircles-aarch64-apple-darwin.tar.gz"
+      url "{GITHUB_URL}/releases/download/v{version}/popcircles-aarch64-apple-darwin.tar.gz"
       sha256 "{mac_checksum}"
     end
   end
 
   on_linux do
     on_intel do
-      url "{GITHUB_URL}/releases/download/v#{{version}}/popcircles-x86_64-unknown-linux-gnu.tar.gz"
+      url "{GITHUB_URL}/releases/download/v{version}/popcircles-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "{linux_checksum}"
     end
   end
+
+  preserve_rpath
 
   def install
     prefix.install Dir["*"]
@@ -126,6 +127,7 @@ def write_formula(path: Path, contents: str) -> None:
         ) as temporary:
             temporary_path = Path(temporary.name)
             temporary.write(contents)
+        temporary_path.chmod(0o644)
         temporary_path.replace(path)
     finally:
         if temporary_path is not None:
