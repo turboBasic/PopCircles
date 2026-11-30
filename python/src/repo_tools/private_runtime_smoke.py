@@ -15,7 +15,6 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import NoReturn
-from urllib.request import urlopen
 
 import numpy as np
 import rasterio
@@ -487,13 +486,16 @@ def _smoke_installed_prefix(prefix: Path) -> None:
             boundary_text = json.dumps(_FIXTURE, separators=(",", ":")) + "\n"
             _stage_support(support, boundary_text, use_existing=True)
             _stage_user_data(data_root, support, boundary_text)
-            _download_fixture_population(data_root, support, server_root)
             environment = {
                 "HOME": str(home),
                 "PATH": str(root / "empty path"),
                 "XDG_DATA_HOME": str(data_home),
             }
             Path(environment["PATH"]).mkdir()
+            context = SmokeContext(
+                prefix, root, support, data_root, work, root / "deny network.sb", environment
+            )
+            _download_fixture_population(cli, context, server_root)
             world = _installed_world_search(cli, work, environment)
             country = _installed_country_search(cli, work, environment)
             _assert_installed_outputs(prefix, data_root, (world[1], world[2], country[1]))
@@ -507,8 +509,12 @@ def _smoke_installed_prefix(prefix: Path) -> None:
             (support / "data" / name).write_bytes(contents)
 
 
-def _download_fixture_population(data_root: Path, support: Path, server_root: Path) -> None:
-    population_path = data_root / _POPULATION_PATH
+def _download_fixture_population(
+    cli: Path,
+    context: SmokeContext,
+    server_root: Path,
+) -> None:
+    population_path = context.data_root / _POPULATION_PATH
     served_population = server_root / "population.tif"
     shutil.move(population_path, served_population)
     handler = partial(SimpleHTTPRequestHandler, directory=str(server_root))
@@ -517,20 +523,52 @@ def _download_fixture_population(data_root: Path, support: Path, server_root: Pa
     thread.start()
     try:
         url = f"http://127.0.0.1:{server.server_port}/population.tif"
-        with urlopen(url, timeout=10) as response:
-            downloaded = response.read()
-        population_path.parent.mkdir(parents=True, exist_ok=True)
-        population_path.write_bytes(downloaded)
+        _set_fixture_population_url(context.support, url)
+        result = subprocess.run(
+            [str(cli), "--log-level", "error", "data", "get", "--dataset", _POPULATION_KEY],
+            cwd=context.working_directory,
+            env=context.environment,
+            capture_output=True,
+            check=True,
+            text=True,
+        )
+        download_report = json.loads(result.stdout)
     finally:
         server.shutdown()
         server.server_close()
         thread.join(timeout=10)
-    registry = tomllib.loads((support / "data/registry.toml").read_text(encoding="utf-8"))
+    registry = tomllib.loads((context.support / "data/registry.toml").read_text(encoding="utf-8"))
     metadata = registry["datasets"][_POPULATION_KEY]
+    downloaded = population_path.read_bytes()
     digest = hashlib.sha256(downloaded).hexdigest()
     if len(downloaded) != metadata["bytes"] or digest != metadata["sha256"]:
         _fail("locally downloaded fixture population raster failed its registered checks")
+    if download_report["status"] != "downloaded":
+        _fail("installed data-get command did not report downloading the fixture population raster")
     print(f"installed fixture download: {len(downloaded)} bytes, SHA-256 {digest}")
+
+
+def _set_fixture_population_url(support: Path, url: str) -> None:
+    registry_path = support / "data/registry.toml"
+    registry = registry_path.read_text(encoding="utf-8")
+    section = re.search(
+        rf"(?ms)(^\[datasets\.{re.escape(_POPULATION_KEY)}\]\n)(.*?)(?=^\[|\Z)",
+        registry,
+    )
+    if section is None:
+        _fail(f"support registry has no {_POPULATION_KEY} dataset")
+    row, count = re.subn(
+        r"(?m)^fetch_url\s*=.*$",
+        f'fetch_url = "{url}"',
+        section.group(2),
+        count=1,
+    )
+    if count != 1:
+        _fail(f"support registry {_POPULATION_KEY} row has no fetch_url")
+    registry_path.write_text(
+        registry[: section.start(2)] + row + registry[section.end(2) :],
+        encoding="utf-8",
+    )
 
 
 def _installed_world_search(
