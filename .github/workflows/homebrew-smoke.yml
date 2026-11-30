@@ -8,6 +8,8 @@ on:
       - python/src/repo_tools/release/homebrew.py
       - crates/popcircles-cli/**
       - data/**
+      - README.md
+      - USAGE.md
   workflow_dispatch:
     inputs:
       tap_ref:
