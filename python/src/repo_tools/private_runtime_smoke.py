@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import NoReturn
+from typing import NoReturn, cast
 
 import numpy as np
 import rasterio
@@ -496,11 +496,14 @@ def _smoke_installed_prefix(prefix: Path) -> None:
                 prefix, root, support, data_root, work, root / "deny network.sb", environment
             )
             _download_fixture_population(cli, context, server_root)
-            world = _installed_world_search(cli, work, environment)
+            world_coverage, world_outputs = _installed_world_search(cli, context)
             country = _installed_country_search(cli, work, environment)
-            _assert_installed_outputs(prefix, data_root, (world[1], world[2], country[1]))
-            print(f"world territory coverage: {world[0]}; country territory coverage: {country[0]}")
-            print(f"installed map: valid PNG at {world[2]}")
+            _assert_installed_outputs(prefix, data_root, (*world_outputs, country[1]))
+            print(
+                f"world territory coverage: {world_coverage}; "
+                f"country territory coverage: {country[0]}"
+            )
+            print(f"installed maps: valid PNGs at {world_outputs[1]} and {world_outputs[2]}")
             print(
                 "only popcircles is exposed; runtime and support data are under the formula prefix"
             )
@@ -572,11 +575,13 @@ def _set_fixture_population_url(support: Path, url: str) -> None:
 
 
 def _installed_world_search(
-    cli: Path, work: Path, environment: dict[str, str]
-) -> tuple[float, Path, Path]:
-    output = work / "world result.json"
-    image = work / "world result.png"
-    subprocess.run(
+    cli: Path, context: SmokeContext
+) -> tuple[float, tuple[Path, Path, Path]]:
+    work = context.working_directory
+    _installed_numeric_query(cli, context)
+    output = work / "first-circle.json"
+    image = work / "first-circle.png"
+    combined = subprocess.run(
         [
             str(cli),
             "--log-level",
@@ -585,22 +590,117 @@ def _installed_world_search(
             "--dataset",
             _POPULATION_KEY,
             "--radius-km",
-            "800",
+            "1000",
             "--map",
             "--output",
-            str(output),
+            output.name,
             "--map-output",
-            str(image),
+            image.name,
+        ],
+        cwd=work,
+        env=context.environment,
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    result = _read_pretty_json(combined.stdout, "installed combined search and map")
+    if not output.is_file():
+        _fail("installed combined search did not save its result at the requested path")
+    combined_document = _read_pretty_json(
+        output.read_text(encoding="utf-8"), "saved combined result"
+    )
+    if combined_document != result:
+        _fail("installed combined search stdout and saved result differ")
+    coverage = _positive_coverage(result, "installed world search")
+    if f"Map saved to {image.name}" not in combined.stderr:
+        _fail("installed combined search did not report the requested map path on stderr")
+    _assert_png(image, "installed combined search map")
+
+    saved_image = _installed_saved_result_map(cli, context, output)
+    return coverage, (output, image, saved_image)
+
+
+def _installed_numeric_query(cli: Path, context: SmokeContext) -> float:
+    work = context.working_directory
+    environment = context.environment
+    cache_header = context.data_root / "out/table.header.json"
+    cache_payload = context.data_root / "out/table.payload.bin"
+    if cache_header.exists() or cache_payload.exists():
+        _fail("installed numeric query fixture unexpectedly started with a search table")
+
+    numeric = subprocess.run(
+        [
+            str(cli),
+            "--log-level",
+            "error",
+            "most-populous",
+            "--dataset",
+            _POPULATION_KEY,
+            "--radius-km",
+            "1000",
         ],
         cwd=work,
         env=environment,
+        capture_output=True,
         check=True,
+        text=True,
     )
-    result = json.loads(output.read_text(encoding="utf-8"))
-    coverage = result["result"].get("territory_share")
-    if not isinstance(coverage, (int, float)) or coverage <= 0:
-        _fail("installed world search did not report positive fixture territory coverage")
-    return float(coverage), output, image
+    numeric_document = _read_pretty_json(numeric.stdout, "installed numeric query")
+    coverage = _positive_coverage(numeric_document, "installed numeric query")
+    if not cache_header.is_file() or cache_header.stat().st_size == 0:
+        _fail("installed numeric query did not automatically prepare its local search table")
+    if not cache_payload.is_file() or cache_payload.stat().st_size == 0:
+        _fail("installed numeric query did not publish its local search table payload")
+    return coverage
+
+
+def _installed_saved_result_map(cli: Path, context: SmokeContext, result: Path) -> Path:
+    saved_image = context.working_directory / "first-circle-copy.png"
+    rendered = subprocess.run(
+        [
+            str(cli),
+            "--log-level",
+            "error",
+            "map",
+            "--input",
+            result.name,
+            "--output",
+            saved_image.name,
+        ],
+        cwd=context.working_directory,
+        env=context.environment,
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    if rendered.stdout.strip() != saved_image.name:
+        _fail("installed saved-result map did not report its requested output path")
+    _assert_png(saved_image, "installed saved-result map")
+    return saved_image
+
+
+def _positive_coverage(document: dict[str, object], label: str) -> float:
+    result = document.get("result")
+    result_data = cast(dict[str, object], result) if isinstance(result, dict) else {}
+    coverage = result_data.get("territory_share")
+    if not isinstance(coverage, (float, int)) or coverage <= 0:
+        _fail(f"{label} did not report positive fixture territory coverage")
+    return float(coverage)
+
+
+def _assert_png(path: Path, label: str) -> None:
+    if not path.is_file() or path.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
+        _fail(f"{label} output is not a PNG at the requested path")
+
+
+def _read_pretty_json(output: str, label: str) -> dict[str, object]:
+    try:
+        document = json.loads(output)
+    except json.JSONDecodeError as error:
+        _fail(f"{label} did not print valid JSON: {error}")
+    if not isinstance(document, dict) or not output.startswith("{\n  "):
+        _fail(f"{label} did not print a pretty-printed JSON document")
+    return cast(dict[str, object], document)
 
 
 def _installed_country_search(
