@@ -1,6 +1,8 @@
+import base64
 import json
 import subprocess
 from pathlib import Path
+from typing import Never
 
 import pytest
 
@@ -9,6 +11,11 @@ import repo_tools.release.trust as rt
 
 COMMIT = "a" * 40
 VERSION = "0.4.0"
+KEY_DATA = base64.b64encode(b"fixture").decode()
+
+
+def fail_unexpected(arguments: tuple[str, ...]) -> Never:
+    raise AssertionError(arguments)
 
 
 @pytest.fixture
@@ -32,6 +39,7 @@ def preflight_state(
             ("git", "status", "--porcelain", "--untracked-files=all"): "",
             ("git", "rev-parse", "HEAD"): COMMIT,
             ("git", "rev-parse", "origin/main"): COMMIT,
+            ("git", "ls-remote", "origin", "refs/heads/main"): f"{COMMIT}\trefs/heads/main",
             ("git", "ls-remote", "origin", "refs/tags/v0.4.0"): "",
         }.get(arguments, "")
         returncode = 1 if arguments[:3] == ("git", "show-ref", "--verify") else 0
@@ -43,25 +51,11 @@ def preflight_state(
 
 
 def test_valid_preflight_only_performs_read_only_lookups(
-    preflight_state: tuple[list[tuple[str, ...]], Path], capsys: pytest.CaptureFixture[str]
+    preflight_state: tuple[list[tuple[str, ...]], Path],
 ) -> None:
     calls, notes = preflight_state
-    assert (
-        rp.main(
-            [
-                "--tag",
-                "v0.4.0",
-                "--notes-file",
-                str(notes),
-                "--verified-email",
-                "maintainer@example.test",
-                "--key-item",
-                "PopCircles Release SSH Key",
-            ]
-        )
-        == 0
-    )
-    assert "release preflight passed for v0.4.0" in capsys.readouterr().out
+    request = rp.preflight("v0.4.0", notes, "maintainer@example.test", "PopCircles Release SSH Key")
+    assert request.commit == COMMIT
     assert not any(command[:2] in (("git", "tag"), ("git", "push")) for command in calls)
     assert not any(command[:2] == ("gh", "release") for command in calls)
 
@@ -88,6 +82,24 @@ def test_version_mismatch_is_refused_before_git_or_release_lookup(
     with pytest.raises(rp.ReleasePublishError, match="does not match workspace version"):
         rp.preflight("v0.5.0", notes, "maintainer@example.test", "SSH key")
     assert calls == [("cargo", "metadata", "--format-version", "1", "--no-deps")]
+
+
+def test_stale_origin_main_tracking_ref_is_refused(
+    preflight_state: tuple[list[tuple[str, ...]], Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls, notes = preflight_state
+    original = rp.run
+
+    def stale_remote(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if arguments == ("git", "ls-remote", "origin", "refs/heads/main"):
+            calls.append(arguments)
+            return subprocess.CompletedProcess(arguments, 0, f"{'b' * 40}\trefs/heads/main", "")
+        return original(*arguments)
+
+    monkeypatch.setattr(rp, "run", stale_remote)
+    with pytest.raises(rp.ReleasePublishError, match="current origin/main"):
+        rp.preflight("v0.4.0", notes, "maintainer@example.test", "SSH key")
+    assert not any(command[:2] == ("git", "show-ref") for command in calls)
 
 
 @pytest.mark.parametrize(
@@ -138,7 +150,12 @@ def test_existing_local_or_remote_tag_is_refused(
         if existing == "local" and arguments[:3] == ("git", "show-ref", "--verify"):
             calls.append(arguments)
             return subprocess.CompletedProcess(arguments, 0, "", "")
-        if existing == "remote" and arguments[:2] == ("git", "ls-remote"):
+        if existing == "remote" and arguments == (
+            "git",
+            "ls-remote",
+            "origin",
+            "refs/tags/v0.4.0",
+        ):
             calls.append(arguments)
             return subprocess.CompletedProcess(arguments, 0, COMMIT, "")
         return original(*arguments)
@@ -162,3 +179,179 @@ def test_existing_release_is_refused_without_tag_mutation(
     with pytest.raises(rp.ReleasePublishError, match="already exists"):
         rp.preflight("v0.4.0", notes, "maintainer@example.test", "SSH key")
     assert not any(command[:2] == ("git", "tag") for command in calls)
+
+
+def signed_request(tmp_path: Path) -> rp.Request:
+    notes = tmp_path / "notes.md"
+    notes.write_text("Compatibility notes\n", encoding="utf-8")
+    return rp.Request("v0.4.0", COMMIT, notes, "maintainer@example.test", "Release key", tmp_path)
+
+
+def test_smoke_precedes_signed_tag_and_only_that_tag_is_pushed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    public = f"ssh-ed25519 {KEY_DATA} test"
+    private = "-----BEGIN OPENSSH PRIVATE KEY-----"
+    events: list[str] = []
+    calls: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
+    monkeypatch.setattr(Path, "is_socket", lambda _: True)
+    monkeypatch.setattr(rp, "require_clean_main", lambda: events.append("source") or COMMIT)
+    monkeypatch.setattr(rp, "require_no_tag", lambda _: events.append("tag absence"))
+    monkeypatch.setattr(rt, "require_absent", lambda *_: events.append("release absence"))
+
+    def run(*arguments: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        calls.append((arguments, env))
+        result = subprocess.CompletedProcess(arguments, 1, "", "unexpected")
+        if arguments == ("mise", "run", "release:smoke"):
+            events.append("smoke")
+            result = subprocess.CompletedProcess(arguments, 0, "smoke complete", "")
+        elif arguments[:3] == ("op", "item", "get"):
+            events.append("op public key")
+            assert arguments == (
+                "op",
+                "item",
+                "get",
+                "Release key",
+                "--fields",
+                "label=public key",
+            )
+            result = subprocess.CompletedProcess(arguments, 0, public, "")
+        elif arguments[:2] == ("ssh-keygen", "-l"):
+            assert Path(arguments[-1]).read_text(encoding="utf-8").startswith("ssh-ed25519 ")
+            events.append("key validation")
+            result = subprocess.CompletedProcess(arguments, 0, "fingerprint", "")
+        elif arguments[:2] == ("git", "-c") and "tag" in arguments:
+            events.append("sign tag")
+            signing_key = f"user.signingkey=key::ssh-ed25519 {KEY_DATA}"
+            assert signing_key in arguments
+            assert "user.email=maintainer@example.test" in arguments
+            assert arguments[-2:] == ("v0.4.0", COMMIT)
+            assert env is not None
+            assert env["SSH_AUTH_SOCK"] == str(tmp_path)
+            assert env["GIT_COMMITTER_EMAIL"] == "maintainer@example.test"
+            assert private not in repr(arguments)
+            result = subprocess.CompletedProcess(arguments, 0, "", "")
+        elif arguments == ("git", "cat-file", "-t", "refs/tags/v0.4.0"):
+            result = subprocess.CompletedProcess(arguments, 0, "tag", "")
+        elif arguments == ("git", "rev-parse", "refs/tags/v0.4.0^{}"):
+            result = subprocess.CompletedProcess(arguments, 0, COMMIT, "")
+        elif arguments == ("git", "push", "origin", "refs/tags/v0.4.0"):
+            events.append("push tag")
+            result = subprocess.CompletedProcess(
+                arguments, 0, "", "remote: warning: bypass allowed"
+            )
+        else:
+            fail_unexpected(arguments)
+        return result
+
+    monkeypatch.setattr(rp, "run", run)
+    rp.execute(signed_request(tmp_path))
+    assert events.index("smoke") < events.index("source") < events.index("op public key")
+    assert events.index("smoke") < events.index("sign tag") < events.index("push tag")
+    assert [arguments for arguments, _ in calls if arguments[:2] == ("git", "push")] == [
+        ("git", "push", "origin", "refs/tags/v0.4.0")
+    ]
+    output = capsys.readouterr()
+    assert private not in output.out + output.err
+
+
+def test_smoke_failure_prevents_key_lookup_and_tag_mutation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 1, "", "smoke failed")
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="smoke failed"):
+        rp.execute(
+            rp.Request(
+                "v0.4.0", COMMIT, Path("notes"), "maintainer@example.test", "key", Path("agent")
+            )
+        )
+    assert calls == [("mise", "run", "release:smoke")]
+
+
+def test_main_change_after_smoke_prevents_key_lookup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(rp, "require_clean_main", lambda: "b" * 40)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        if arguments == ("mise", "run", "release:smoke"):
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        fail_unexpected(arguments)
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="main moved during release smoke"):
+        rp.execute(signed_request(tmp_path))
+    assert calls == [("mise", "run", "release:smoke")]
+
+
+@pytest.mark.parametrize("value", ["", "not an SSH key", "-----BEGIN OPENSSH PRIVATE KEY-----"])
+def test_missing_or_invalid_public_key_prevents_tag_creation(
+    monkeypatch: pytest.MonkeyPatch, value: str, tmp_path: Path
+) -> None:
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(Path, "is_socket", lambda _: True)
+    monkeypatch.setattr(rp, "require_clean_main", lambda: COMMIT)
+    monkeypatch.setattr(rp, "require_no_tag", lambda _: None)
+    monkeypatch.setattr(rt, "require_absent", lambda *_: None)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        if arguments == ("mise", "run", "release:smoke"):
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        if arguments[:3] == ("op", "item", "get"):
+            return subprocess.CompletedProcess(arguments, 0, value, "")
+        fail_unexpected(arguments)
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="public key"):
+        rp.execute(signed_request(tmp_path))
+    assert not any("tag" in arguments for arguments in calls)
+    assert not any(arguments[:2] == ("git", "push") for arguments in calls)
+
+
+def test_failed_tag_push_is_reported_without_cleanup_or_retry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    events: list[str] = []
+    public = f"ssh-ed25519 {KEY_DATA}"
+    monkeypatch.setattr(Path, "is_socket", lambda _: True)
+    monkeypatch.setattr(rp, "require_clean_main", lambda: COMMIT)
+    monkeypatch.setattr(rp, "require_no_tag", lambda _: None)
+    monkeypatch.setattr(rt, "require_absent", lambda *_: None)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        result = subprocess.CompletedProcess(arguments, 1, "", "unexpected")
+        if arguments == ("mise", "run", "release:smoke"):
+            result = subprocess.CompletedProcess(arguments, 0, "", "")
+        elif arguments[:3] == ("op", "item", "get"):
+            result = subprocess.CompletedProcess(arguments, 0, public, "")
+        elif arguments[:2] == ("ssh-keygen", "-l"):
+            result = subprocess.CompletedProcess(arguments, 0, "fingerprint", "")
+        elif arguments[:2] == ("git", "-c") and "tag" in arguments:
+            result = subprocess.CompletedProcess(arguments, 0, "", "")
+        elif arguments == ("git", "cat-file", "-t", "refs/tags/v0.4.0"):
+            result = subprocess.CompletedProcess(arguments, 0, "tag", "")
+        elif arguments == ("git", "rev-parse", "refs/tags/v0.4.0^{}"):
+            result = subprocess.CompletedProcess(arguments, 0, COMMIT, "")
+        elif arguments == ("git", "push", "origin", "refs/tags/v0.4.0"):
+            events.append("push")
+            result = subprocess.CompletedProcess(arguments, 1, "", "remote: protected tag rejected")
+        else:
+            fail_unexpected(arguments)
+        return result
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match=r"push of v0\.4\.0 was rejected"):
+        rp.execute(signed_request(tmp_path))
+    assert events == ["push"]
+    assert "GitHub tag ruleset bypass warning" not in capsys.readouterr().err
