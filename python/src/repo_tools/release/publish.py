@@ -77,6 +77,7 @@ class ReleaseAsset(BaseModel):
 class DraftRelease(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
 
+    database_id: int = Field(alias="databaseId")
     tag_name: str = Field(alias="tagName")
     is_draft: bool = Field(alias="isDraft")
     url: str
@@ -413,7 +414,7 @@ def read_draft_release(tag: str) -> DraftRelease:
         "--repo",
         REPOSITORY,
         "--json",
-        "tagName,isDraft,url,assets",
+        "databaseId,tagName,isDraft,url,assets",
     )
     if result.returncode:
         refuse(f"could not read draft release {tag}: {result.stderr.strip()}")
@@ -486,6 +487,65 @@ def verify_draft_assets(tag: str, commit: str, directory: Path) -> DraftRelease:
     return release
 
 
+def notes_content(path: Path) -> str:
+    try:
+        notes = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        refuse(f"release notes file is no longer readable: {error}")
+    if not notes.strip():
+        refuse("release notes file is empty")
+    return notes
+
+
+def promote_verified_draft(
+    request: Request, workflow_run: WorkflowRun, release: DraftRelease
+) -> bool:
+    notes = notes_content(request.notes_file)
+    print(f"Release tag: {request.tag}")
+    print(f"Source commit: {request.commit}")
+    print(f"Verified workflow: {workflow_run.url}")
+    print(f"Draft release: {release.url}")
+    print("Verified assets:")
+    for name in sorted(EXPECTED_RELEASE_ASSETS):
+        print(f"  {name}")
+    print("Release notes:")
+    print(notes, end="" if notes.endswith("\n") else "\n")
+    if not sys.stdin.isatty():
+        refuse("interactive terminal required to publish the verified draft")
+    try:
+        answer = input("Publish this verified release? [y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().casefold() not in {"y", "yes"}:
+        print("publication cancelled; the draft remains unchanged")
+        return False
+    current = read_draft_release(request.tag)
+    if current.database_id != release.database_id:
+        refuse("draft release changed while awaiting confirmation")
+    if {asset.name for asset in current.assets} != {asset.name for asset in release.assets}:
+        refuse("draft asset inventory changed while awaiting confirmation")
+    if notes_content(request.notes_file) != notes:
+        refuse("release notes changed while awaiting confirmation")
+    result = run(
+        "gh",
+        "release",
+        "edit",
+        request.tag,
+        "--repo",
+        REPOSITORY,
+        "--draft=false",
+        "--notes-file",
+        str(request.notes_file),
+    )
+    if result.returncode:
+        refuse(
+            f"could not confirm publication of {request.tag}; inspect GitHub before retrying: "
+            f"{result.stderr.strip()}"
+        )
+    print(f"published verified release {request.tag}")
+    return True
+
+
 def execute(request: Request) -> WorkflowRun:
     smoke = run("mise", "run", "release:smoke")
     if smoke.returncode:
@@ -513,6 +573,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"pushed signed tag {request.tag} at {request.commit}")
             print(f"verified release workflow {workflow_run.url}")
             print(f"verified draft release {release.url} with {len(release.assets)} assets")
+            promote_verified_draft(request, workflow_run, release)
     except (ReleasePublishError, ValidationError) as error:
         print(f"release publish refused: {error}", file=sys.stderr)
         return 1

@@ -1,8 +1,10 @@
 import base64
 import hashlib
+import io
 import json
 import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Never
@@ -78,6 +80,7 @@ def draft_release_payload(
     *, tag: str = "v0.4.0", is_draft: bool = True, assets: list[str] | None = None
 ) -> dict[str, object]:
     return {
+        "databaseId": 901,
         "tagName": tag,
         "isDraft": is_draft,
         "url": f"https://github.com/{rp.REPOSITORY}/releases/tag/{tag}",
@@ -921,6 +924,306 @@ def test_release_asset_temporary_directory_is_cleaned_when_verification_fails(
             ]
         )
         == 1
+    )
+    capsys.readouterr()
+    assert len(allocated) == 1
+    assert not allocated[0].exists()
+
+
+def test_promotion_displays_verified_summary_before_confirmation_and_edits_once(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    notes = tmp_path / "notes.md"
+    notes.write_text("The verified release notes.\n", encoding="utf-8")
+    request = rp.Request("v0.4.0", COMMIT, notes, "maintainer@example.test", "key", tmp_path)
+    workflow = rp.WorkflowRun.model_validate(
+        workflow_run_payload(
+            status="completed", conclusion="success", jobs=required_workflow_jobs()
+        )
+    )
+    release = rp.DraftRelease.model_validate(draft_release_payload())
+    events: list[str] = []
+    commands: list[tuple[str, ...]] = []
+
+    class InteractiveInput(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdin", InteractiveInput())
+
+    def confirm(prompt: str) -> str:
+        output = capsys.readouterr().out
+        assert output.index("Release tag: v0.4.0") < output.index("Verified assets:")
+        assert "provenance.sigstore.json" in output
+        assert output.index("Verified assets:") < output.index("Release notes:")
+        assert "The verified release notes." in output
+        assert prompt == "Publish this verified release? [y/N] "
+        events.append("confirmed")
+        return "yes"
+
+    monkeypatch.setattr("builtins.input", confirm)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(arguments)
+        if arguments[:3] == ("gh", "release", "view"):
+            events.append("re-read draft")
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps(draft_release_payload()), ""
+            )
+        if arguments[:3] == ("gh", "release", "edit"):
+            events.append("promote")
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        fail_unexpected(arguments)
+
+    monkeypatch.setattr(rp, "run", run)
+    assert rp.promote_verified_draft(request, workflow, release)
+    assert events == ["confirmed", "re-read draft", "promote"]
+    assert [arguments for arguments in commands if arguments[:3] == ("gh", "release", "edit")] == [
+        (
+            "gh",
+            "release",
+            "edit",
+            "v0.4.0",
+            "--repo",
+            rp.REPOSITORY,
+            "--draft=false",
+            "--notes-file",
+            str(notes),
+        )
+    ]
+
+
+def test_cancelled_and_noninteractive_publication_do_not_edit_the_draft(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    notes = tmp_path / "notes.md"
+    notes.write_text("Release notes\n", encoding="utf-8")
+    request = rp.Request("v0.4.0", COMMIT, notes, "maintainer@example.test", "key", tmp_path)
+    workflow = rp.WorkflowRun.model_validate(
+        workflow_run_payload(
+            status="completed", conclusion="success", jobs=required_workflow_jobs()
+        )
+    )
+    release = rp.DraftRelease.model_validate(draft_release_payload())
+    calls: list[tuple[str, ...]] = []
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 0, "", "")
+
+    def decline(_prompt: str) -> str:
+        return "no"
+
+    monkeypatch.setattr(rp, "run", run)
+
+    class InteractiveInput(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdin", InteractiveInput())
+    monkeypatch.setattr("builtins.input", decline)
+    assert not rp.promote_verified_draft(request, workflow, release)
+    assert calls == []
+    assert "publication cancelled" in capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+
+    def input_must_not_run(_prompt: str) -> str:
+        pytest.fail("input was requested without a TTY")
+
+    monkeypatch.setattr("builtins.input", input_must_not_run)
+    with pytest.raises(rp.ReleasePublishError, match="interactive terminal required"):
+        rp.promote_verified_draft(request, workflow, release)
+    assert calls == []
+    assert "Release notes:" in capsys.readouterr().out
+    assert not any(arguments[:3] == ("gh", "release", "edit") for arguments in calls)
+
+
+@pytest.mark.parametrize("change", ["draft-id", "published", "asset-inventory"])
+def test_changed_draft_state_after_confirmation_prevents_promotion(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: str
+) -> None:
+    notes = tmp_path / "notes.md"
+    notes.write_text("Release notes\n", encoding="utf-8")
+    request = rp.Request("v0.4.0", COMMIT, notes, "maintainer@example.test", "key", tmp_path)
+    workflow = rp.WorkflowRun.model_validate(
+        workflow_run_payload(
+            status="completed", conclusion="success", jobs=required_workflow_jobs()
+        )
+    )
+    release = rp.DraftRelease.model_validate(draft_release_payload())
+    payload = draft_release_payload(
+        is_draft=change != "published",
+        assets=(
+            sorted(rp.EXPECTED_RELEASE_ASSETS - {"provenance.sigstore.json"})
+            if change == "asset-inventory"
+            else None
+        ),
+    )
+    if change == "draft-id":
+        payload["databaseId"] = 902
+    calls: list[tuple[str, ...]] = []
+
+    class InteractiveInput(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdin", InteractiveInput())
+
+    def confirm(_prompt: str) -> str:
+        return "y"
+
+    monkeypatch.setattr("builtins.input", confirm)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(rp, "run", run)
+    expected_error = {
+        "draft-id": "changed while awaiting confirmation",
+        "published": "already published",
+        "asset-inventory": "inventory mismatch",
+    }[change]
+    with pytest.raises(rp.ReleasePublishError, match=expected_error):
+        rp.promote_verified_draft(request, workflow, release)
+    assert [arguments[:3] for arguments in calls] == [("gh", "release", "view")]
+    assert not any(arguments[:3] == ("gh", "release", "edit") for arguments in calls)
+
+
+def test_notes_changed_while_awaiting_confirmation_prevents_promotion(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    notes = tmp_path / "notes.md"
+    notes.write_text("Release notes\n", encoding="utf-8")
+    request = rp.Request("v0.4.0", COMMIT, notes, "maintainer@example.test", "key", tmp_path)
+    workflow = rp.WorkflowRun.model_validate(
+        workflow_run_payload(
+            status="completed", conclusion="success", jobs=required_workflow_jobs()
+        )
+    )
+    release = rp.DraftRelease.model_validate(draft_release_payload())
+    calls: list[tuple[str, ...]] = []
+
+    class InteractiveInput(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdin", InteractiveInput())
+
+    def confirm(_prompt: str) -> str:
+        notes.write_text("Different notes\n", encoding="utf-8")
+        return "yes"
+
+    monkeypatch.setattr("builtins.input", confirm)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 0, json.dumps(draft_release_payload()), "")
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="notes changed"):
+        rp.promote_verified_draft(request, workflow, release)
+    assert [arguments[:3] for arguments in calls] == [("gh", "release", "view")]
+
+
+def test_ambiguous_release_edit_failure_is_reported_without_retry(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    notes = tmp_path / "notes.md"
+    notes.write_text("Release notes\n", encoding="utf-8")
+    request = rp.Request("v0.4.0", COMMIT, notes, "maintainer@example.test", "key", tmp_path)
+    workflow = rp.WorkflowRun.model_validate(
+        workflow_run_payload(
+            status="completed", conclusion="success", jobs=required_workflow_jobs()
+        )
+    )
+    release = rp.DraftRelease.model_validate(draft_release_payload())
+    commands: list[tuple[str, ...]] = []
+
+    class InteractiveInput(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdin", InteractiveInput())
+
+    def confirm(_prompt: str) -> str:
+        return "yes"
+
+    monkeypatch.setattr("builtins.input", confirm)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        commands.append(arguments)
+        if arguments[:3] == ("gh", "release", "view"):
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps(draft_release_payload()), ""
+            )
+        if arguments[:3] == ("gh", "release", "edit"):
+            return subprocess.CompletedProcess(arguments, 1, "", "connection lost")
+        fail_unexpected(arguments)
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="inspect GitHub before retrying"):
+        rp.promote_verified_draft(request, workflow, release)
+    assert (
+        len([arguments for arguments in commands if arguments[:3] == ("gh", "release", "edit")])
+        == 1
+    )
+
+
+def test_main_keeps_verified_assets_until_promotion_then_cleans_temporary_files(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    request = signed_request(tmp_path)
+    workflow = rp.WorkflowRun.model_validate(
+        workflow_run_payload(
+            status="completed", conclusion="success", jobs=required_workflow_jobs()
+        )
+    )
+    release = rp.DraftRelease.model_validate(draft_release_payload())
+    allocated: list[Path] = []
+
+    def preflight(_tag: str, _notes: Path, _email: str, _key_item: str) -> rp.Request:
+        return request
+
+    def execute(_request: rp.Request) -> rp.WorkflowRun:
+        return workflow
+
+    monkeypatch.setattr(rp, "preflight", preflight)
+    monkeypatch.setattr(rp, "execute", execute)
+
+    def verify(_tag: str, _commit: str, directory: Path) -> rp.DraftRelease:
+        allocated.append(directory)
+        (directory / "fixture").write_bytes(b"verified")
+        return release
+
+    def promote(_request: rp.Request, _workflow: rp.WorkflowRun, _release: rp.DraftRelease) -> bool:
+        assert allocated[0].is_dir()
+        assert (allocated[0] / "fixture").read_bytes() == b"verified"
+        return True
+
+    monkeypatch.setattr(rp, "verify_draft_assets", verify)
+    monkeypatch.setattr(rp, "promote_verified_draft", promote)
+    assert (
+        rp.main(
+            [
+                "--tag",
+                request.tag,
+                "--notes-file",
+                str(request.notes_file),
+                "--verified-email",
+                request.verified_email,
+                "--key-item",
+                request.key_item,
+            ]
+        )
+        == 0
     )
     capsys.readouterr()
     assert len(allocated) == 1
