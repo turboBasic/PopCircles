@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -72,6 +73,14 @@ class ReleaseAsset(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
 
     name: str
+    verified_digest: str | None = None
+
+
+class RemoteReleaseAsset(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    name: str
+    digest: str
 
 
 class DraftRelease(BaseModel):
@@ -484,7 +493,45 @@ def verify_draft_assets(tag: str, commit: str, directory: Path) -> DraftRelease:
     )
     if result.returncode:
         refuse(f"release assets for {tag} failed trust verification: {result.stderr.strip()}")
-    return release
+    verified_assets = [
+        asset.model_copy(update={"verified_digest": _sha256(directory / asset.name)})
+        for asset in release.assets
+    ]
+    return release.model_copy(update={"assets": verified_assets})
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as asset_file:
+            for block in iter(lambda: asset_file.read(1024 * 1024), b""):
+                digest.update(block)
+    except OSError as error:
+        refuse(f"could not hash verified release asset {path.name}: {error}")
+    return f"sha256:{digest.hexdigest()}"
+
+
+def read_remote_asset_digests(release_id: int) -> dict[str, str]:
+    result = run(
+        "gh",
+        "api",
+        f"repos/{REPOSITORY}/releases/{release_id}/assets",
+        "--paginate",
+        "--slurp",
+    )
+    if result.returncode:
+        refuse(f"could not read remote release asset digests: {result.stderr.strip()}")
+    try:
+        pages = TypeAdapter(list[list[RemoteReleaseAsset]]).validate_json(result.stdout)
+    except ValidationError as error:
+        refuse(f"remote release assets returned malformed data: {error}")
+    assets = [asset for page in pages for asset in page]
+    digests = {asset.name: asset.digest for asset in assets}
+    if len(digests) != len(assets) or any(
+        not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) for digest in digests.values()
+    ):
+        refuse("remote release assets have duplicate names or missing SHA-256 digests")
+    return digests
 
 
 def notes_content(path: Path) -> str:
@@ -495,6 +542,20 @@ def notes_content(path: Path) -> str:
     if not notes.strip():
         refuse("release notes file is empty")
     return notes
+
+
+def require_verified_draft_unchanged(tag: str, verified: DraftRelease) -> DraftRelease:
+    current = read_draft_release(tag)
+    if current.database_id != verified.database_id:
+        refuse("draft release changed while awaiting confirmation")
+    if {asset.name for asset in current.assets} != {asset.name for asset in verified.assets}:
+        refuse("draft asset inventory changed while awaiting confirmation")
+    digests = {asset.name: asset.verified_digest for asset in verified.assets}
+    if any(digest is None for digest in digests.values()):
+        refuse("verified asset digests are unavailable; refusing to publish")
+    if read_remote_asset_digests(current.database_id) != digests:
+        refuse("draft asset contents changed while awaiting confirmation")
+    return current
 
 
 def promote_verified_draft(
@@ -519,11 +580,7 @@ def promote_verified_draft(
     if answer.strip().casefold() not in {"y", "yes"}:
         print("publication cancelled; the draft remains unchanged")
         return False
-    current = read_draft_release(request.tag)
-    if current.database_id != release.database_id:
-        refuse("draft release changed while awaiting confirmation")
-    if {asset.name for asset in current.assets} != {asset.name for asset in release.assets}:
-        refuse("draft asset inventory changed while awaiting confirmation")
+    require_verified_draft_unchanged(request.tag, release)
     if notes_content(request.notes_file) != notes:
         refuse("release notes changed while awaiting confirmation")
     result = run(

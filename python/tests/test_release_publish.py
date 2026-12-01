@@ -88,6 +88,29 @@ def draft_release_payload(
     }
 
 
+def verified_draft_release() -> rp.DraftRelease:
+    release = rp.DraftRelease.model_validate(draft_release_payload())
+    return release.model_copy(
+        update={
+            "assets": [
+                asset.model_copy(update={"verified_digest": f"sha256:{'a' * 64}"})
+                for asset in release.assets
+            ]
+        }
+    )
+
+
+def remote_asset_digests_payload() -> str:
+    return json.dumps(
+        [
+            [
+                {"name": name, "digest": f"sha256:{'a' * 64}"}
+                for name in sorted(rp.EXPECTED_RELEASE_ASSETS)
+            ]
+        ]
+    )
+
+
 def write_release_assets(directory: Path, *, bad_checksum: bool = False) -> None:
     for name in rt.payload_names():
         if name.endswith(".sha256"):
@@ -698,6 +721,10 @@ def test_draft_release_assets_are_downloaded_and_pass_the_existing_trust_validat
     release = rp.verify_draft_assets("v0.4.0", COMMIT, directory)
     assert release.is_draft
     assert release.tag_name == "v0.4.0"
+    assert all(
+        asset.verified_digest and asset.verified_digest.startswith("sha256:")
+        for asset in release.assets
+    )
     assert {path.name for path in directory.iterdir()} == rp.EXPECTED_RELEASE_ASSETS
     assert len(bundle_checks) == 1
     assert bundle_checks[0] == (
@@ -943,7 +970,7 @@ def test_promotion_displays_verified_summary_before_confirmation_and_edits_once(
             status="completed", conclusion="success", jobs=required_workflow_jobs()
         )
     )
-    release = rp.DraftRelease.model_validate(draft_release_payload())
+    release = verified_draft_release()
     events: list[str] = []
     commands: list[tuple[str, ...]] = []
 
@@ -972,6 +999,9 @@ def test_promotion_displays_verified_summary_before_confirmation_and_edits_once(
             return subprocess.CompletedProcess(
                 arguments, 0, json.dumps(draft_release_payload()), ""
             )
+        if arguments[:2] == ("gh", "api"):
+            events.append("re-read asset digests")
+            return subprocess.CompletedProcess(arguments, 0, remote_asset_digests_payload(), "")
         if arguments[:3] == ("gh", "release", "edit"):
             events.append("promote")
             return subprocess.CompletedProcess(arguments, 0, "", "")
@@ -979,7 +1009,7 @@ def test_promotion_displays_verified_summary_before_confirmation_and_edits_once(
 
     monkeypatch.setattr(rp, "run", run)
     assert rp.promote_verified_draft(request, workflow, release)
-    assert events == ["confirmed", "re-read draft", "promote"]
+    assert events == ["confirmed", "re-read draft", "re-read asset digests", "promote"]
     assert [arguments for arguments in commands if arguments[:3] == ("gh", "release", "edit")] == [
         (
             "gh",
@@ -1008,7 +1038,7 @@ def test_cancelled_and_noninteractive_publication_do_not_edit_the_draft(
             status="completed", conclusion="success", jobs=required_workflow_jobs()
         )
     )
-    release = rp.DraftRelease.model_validate(draft_release_payload())
+    release = verified_draft_release()
     calls: list[tuple[str, ...]] = []
 
     def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -1043,7 +1073,7 @@ def test_cancelled_and_noninteractive_publication_do_not_edit_the_draft(
     assert not any(arguments[:3] == ("gh", "release", "edit") for arguments in calls)
 
 
-@pytest.mark.parametrize("change", ["draft-id", "published", "asset-inventory"])
+@pytest.mark.parametrize("change", ["draft-id", "published", "asset-inventory", "asset-digest"])
 def test_changed_draft_state_after_confirmation_prevents_promotion(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, change: str
 ) -> None:
@@ -1055,7 +1085,7 @@ def test_changed_draft_state_after_confirmation_prevents_promotion(
             status="completed", conclusion="success", jobs=required_workflow_jobs()
         )
     )
-    release = rp.DraftRelease.model_validate(draft_release_payload())
+    release = verified_draft_release()
     payload = draft_release_payload(
         is_draft=change != "published",
         assets=(
@@ -1081,6 +1111,12 @@ def test_changed_draft_state_after_confirmation_prevents_promotion(
 
     def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(arguments)
+        if arguments[:2] == ("gh", "api"):
+            assets = json.loads(remote_asset_digests_payload())
+            if change == "asset-digest":
+                for asset in assets[0]:
+                    asset["digest"] = f"sha256:{'b' * 64}"
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(assets), "")
         return subprocess.CompletedProcess(arguments, 0, json.dumps(payload), "")
 
     monkeypatch.setattr(rp, "run", run)
@@ -1088,10 +1124,14 @@ def test_changed_draft_state_after_confirmation_prevents_promotion(
         "draft-id": "changed while awaiting confirmation",
         "published": "already published",
         "asset-inventory": "inventory mismatch",
+        "asset-digest": "contents changed",
     }[change]
     with pytest.raises(rp.ReleasePublishError, match=expected_error):
         rp.promote_verified_draft(request, workflow, release)
-    assert [arguments[:3] for arguments in calls] == [("gh", "release", "view")]
+    expected_calls = [("gh", "release", "view")]
+    if change == "asset-digest":
+        expected_calls.append(("gh", "api", "repos/turboBasic/PopCircles/releases/901/assets"))
+    assert [arguments[:3] for arguments in calls] == expected_calls
     assert not any(arguments[:3] == ("gh", "release", "edit") for arguments in calls)
 
 
@@ -1106,7 +1146,7 @@ def test_notes_changed_while_awaiting_confirmation_prevents_promotion(
             status="completed", conclusion="success", jobs=required_workflow_jobs()
         )
     )
-    release = rp.DraftRelease.model_validate(draft_release_payload())
+    release = verified_draft_release()
     calls: list[tuple[str, ...]] = []
 
     class InteractiveInput(io.StringIO):
@@ -1123,12 +1163,17 @@ def test_notes_changed_while_awaiting_confirmation_prevents_promotion(
 
     def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(arguments)
+        if arguments[:2] == ("gh", "api"):
+            return subprocess.CompletedProcess(arguments, 0, remote_asset_digests_payload(), "")
         return subprocess.CompletedProcess(arguments, 0, json.dumps(draft_release_payload()), "")
 
     monkeypatch.setattr(rp, "run", run)
     with pytest.raises(rp.ReleasePublishError, match="notes changed"):
         rp.promote_verified_draft(request, workflow, release)
-    assert [arguments[:3] for arguments in calls] == [("gh", "release", "view")]
+    assert [arguments[:3] for arguments in calls] == [
+        ("gh", "release", "view"),
+        ("gh", "api", "repos/turboBasic/PopCircles/releases/901/assets"),
+    ]
 
 
 def test_ambiguous_release_edit_failure_is_reported_without_retry(
@@ -1142,7 +1187,7 @@ def test_ambiguous_release_edit_failure_is_reported_without_retry(
             status="completed", conclusion="success", jobs=required_workflow_jobs()
         )
     )
-    release = rp.DraftRelease.model_validate(draft_release_payload())
+    release = verified_draft_release()
     commands: list[tuple[str, ...]] = []
 
     class InteractiveInput(io.StringIO):
@@ -1162,6 +1207,8 @@ def test_ambiguous_release_edit_failure_is_reported_without_retry(
             return subprocess.CompletedProcess(
                 arguments, 0, json.dumps(draft_release_payload()), ""
             )
+        if arguments[:2] == ("gh", "api"):
+            return subprocess.CompletedProcess(arguments, 0, remote_asset_digests_payload(), "")
         if arguments[:3] == ("gh", "release", "edit"):
             return subprocess.CompletedProcess(arguments, 1, "", "connection lost")
         fail_unexpected(arguments)
