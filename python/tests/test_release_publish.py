@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import shutil
 import subprocess
@@ -71,6 +72,29 @@ def workflow_run_payload(
         "jobs": jobs,
         "url": RUN_URL,
     }
+
+
+def draft_release_payload(
+    *, tag: str = "v0.4.0", is_draft: bool = True, assets: list[str] | None = None
+) -> dict[str, object]:
+    return {
+        "tagName": tag,
+        "isDraft": is_draft,
+        "url": f"https://github.com/{rp.REPOSITORY}/releases/tag/{tag}",
+        "assets": [{"name": name} for name in assets or sorted(rp.EXPECTED_RELEASE_ASSETS)],
+    }
+
+
+def write_release_assets(directory: Path, *, bad_checksum: bool = False) -> None:
+    for name in rt.payload_names():
+        if name.endswith(".sha256"):
+            continue
+        content = f"fixture {name}\n".encode()
+        (directory / name).write_bytes(content)
+        checksum_name = f"{name}.sha256"
+        checksum = "0" * 64 if bad_checksum else hashlib.sha256(content).hexdigest()
+        (directory / checksum_name).write_text(f"{checksum}  {name}\n", encoding="utf-8")
+    (directory / rt.BUNDLE).write_text("{}\n", encoding="utf-8")
 
 
 def listed_run_payload(*, tag: str = "v0.4.0", sha: str = COMMIT) -> dict[str, object]:
@@ -618,3 +642,286 @@ def test_completed_run_missing_a_required_stage_is_refused(
     monkeypatch.setattr(rp, "run", run)
     with pytest.raises(rp.ReleasePublishError, match="publish"):
         rp.wait_for_release_run("v0.4.0", COMMIT)
+
+
+def test_draft_release_assets_are_downloaded_and_pass_the_existing_trust_validator(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    directory = tmp_path / "fresh"
+    directory.mkdir()
+    calls: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
+    bundle_checks: list[tuple[str, Path, Path, str, str]] = []
+
+    def verify_bundle(repo: str, asset_dir: Path, bundle: Path, tag: str, commit: str) -> None:
+        bundle_checks.append((repo, asset_dir, bundle, tag, commit))
+
+    monkeypatch.setattr(rt, "verify_bundle", verify_bundle)
+
+    def run(*arguments: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        calls.append((arguments, env))
+        if arguments[:3] == ("gh", "release", "view"):
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps(draft_release_payload()), ""
+            )
+        if arguments[:3] == ("gh", "release", "download"):
+            write_release_assets(Path(arguments[-1]))
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        if arguments[:3] == ("mise", "run", "release:trust"):
+            assert env is not None
+            assert env["GH_REPO"] == rp.REPOSITORY
+            trust_args = arguments[4:]
+            assert trust_args == (
+                "assets",
+                "--directory",
+                str(directory),
+                "--bundle",
+                str(directory / rt.BUNDLE),
+                "--tag",
+                "v0.4.0",
+                "--commit",
+                COMMIT,
+            )
+            rt.verify_assets(
+                env["GH_REPO"],
+                directory,
+                directory / rt.BUNDLE,
+                "v0.4.0",
+                COMMIT,
+            )
+            return subprocess.CompletedProcess(arguments, 0, "assets verified", "")
+        fail_unexpected(arguments)
+
+    monkeypatch.setattr(rp, "run", run)
+    release = rp.verify_draft_assets("v0.4.0", COMMIT, directory)
+    assert release.is_draft
+    assert release.tag_name == "v0.4.0"
+    assert {path.name for path in directory.iterdir()} == rp.EXPECTED_RELEASE_ASSETS
+    assert len(bundle_checks) == 1
+    assert bundle_checks[0] == (
+        rp.REPOSITORY,
+        directory,
+        directory / rt.BUNDLE,
+        "v0.4.0",
+        COMMIT,
+    )
+    assert [arguments[:3] for arguments, _ in calls] == [
+        ("gh", "release", "view"),
+        ("gh", "release", "download"),
+        ("mise", "run", "release:trust"),
+    ]
+    assert not any(arguments[:3] == ("gh", "release", "edit") for arguments, _ in calls)
+
+
+@pytest.mark.parametrize(
+    ("assets", "message"),
+    [
+        (sorted(rp.EXPECTED_RELEASE_ASSETS - {"provenance.sigstore.json"}), "missing"),
+        (sorted((*rp.EXPECTED_RELEASE_ASSETS, "unexpected.zip")), "extra"),
+    ],
+)
+def test_remote_asset_inventory_mismatch_stops_before_download(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    assets: list[str],
+    message: str,
+) -> None:
+    directory = tmp_path / "fresh"
+    directory.mkdir()
+    calls: list[tuple[str, ...]] = []
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        return subprocess.CompletedProcess(
+            arguments, 0, json.dumps(draft_release_payload(assets=assets)), ""
+        )
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match=message):
+        rp.verify_draft_assets("v0.4.0", COMMIT, directory)
+    assert [arguments[:3] for arguments in calls] == [("gh", "release", "view")]
+    assert not any(arguments[:3] == ("gh", "release", "edit") for arguments in calls)
+
+
+@pytest.mark.parametrize(
+    ("payload", "error"),
+    [
+        (draft_release_payload(is_draft=False), "already published"),
+        (draft_release_payload(tag="v0.4.1"), "expected v0.4.0"),
+    ],
+)
+def test_published_or_wrong_tag_release_is_refused_before_download(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    payload: dict[str, object],
+    error: str,
+) -> None:
+    directory = tmp_path / "fresh"
+    directory.mkdir()
+    calls: list[tuple[str, ...]] = []
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match=error):
+        rp.verify_draft_assets("v0.4.0", COMMIT, directory)
+    assert [arguments[:3] for arguments in calls] == [("gh", "release", "view")]
+
+
+def test_missing_draft_release_is_refused_without_download_or_promotion(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    directory = tmp_path / "fresh"
+    directory.mkdir()
+    calls: list[tuple[str, ...]] = []
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 1, "", "release not found")
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="release not found"):
+        rp.verify_draft_assets("v0.4.0", COMMIT, directory)
+    assert len(calls) == 1
+    assert not any(arguments[:3] == ("gh", "release", "download") for arguments in calls)
+    assert not any(arguments[:3] == ("gh", "release", "edit") for arguments in calls)
+
+
+@pytest.mark.parametrize("inventory_case", ["missing", "extra"])
+def test_downloaded_asset_inventory_mismatch_stops_before_trust_or_promotion(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, inventory_case: str
+) -> None:
+    directory = tmp_path / "fresh"
+    directory.mkdir()
+    calls: list[tuple[str, ...]] = []
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        if arguments[:3] == ("gh", "release", "view"):
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps(draft_release_payload()), ""
+            )
+        if arguments[:3] == ("gh", "release", "download"):
+            write_release_assets(Path(arguments[-1]))
+            if inventory_case == "extra":
+                (Path(arguments[-1]) / "unexpected.zip").write_bytes(b"extra")
+            else:
+                (Path(arguments[-1]) / rt.BUNDLE).unlink()
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        fail_unexpected(arguments)
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="inventory mismatch"):
+        rp.verify_draft_assets("v0.4.0", COMMIT, directory)
+    assert [arguments[:3] for arguments in calls] == [
+        ("gh", "release", "view"),
+        ("gh", "release", "download"),
+    ]
+    assert not any(arguments[:3] == ("mise", "run", "release:trust") for arguments in calls)
+    assert not any(arguments[:3] == ("gh", "release", "edit") for arguments in calls)
+
+
+@pytest.mark.parametrize("failure", ["checksum", "bundle", "commit"])
+def test_trust_validator_rejects_bad_checksum_bundle_or_source_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str
+) -> None:
+    directory = tmp_path / "fresh"
+    directory.mkdir()
+    calls: list[tuple[str, ...]] = []
+
+    def verify_bundle(_repo: str, _dir: Path, _bundle: Path, _tag: str, commit: str) -> None:
+        if failure == "bundle":
+            message = "attestation bundle did not verify"
+            raise rt.TrustError(message)
+        if failure == "commit" and commit != COMMIT:
+            message = "attestation source commit mismatch"
+            raise rt.TrustError(message)
+
+    monkeypatch.setattr(rt, "verify_bundle", verify_bundle)
+    commit = "b" * 40 if failure == "commit" else COMMIT
+
+    def run(*arguments: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        if arguments[:3] == ("gh", "release", "view"):
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps(draft_release_payload()), ""
+            )
+        if arguments[:3] == ("gh", "release", "download"):
+            write_release_assets(Path(arguments[-1]), bad_checksum=failure == "checksum")
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        if arguments[:3] == ("mise", "run", "release:trust"):
+            assert env is not None
+            try:
+                rt.verify_assets(
+                    env["GH_REPO"],
+                    directory,
+                    directory / rt.BUNDLE,
+                    "v0.4.0",
+                    commit,
+                )
+            except rt.TrustError as error:
+                return subprocess.CompletedProcess(arguments, 1, "", str(error))
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        fail_unexpected(arguments)
+
+    monkeypatch.setattr(rp, "run", run)
+    expected_error = {
+        "checksum": "checksum mismatch",
+        "bundle": "attestation bundle did not verify",
+        "commit": "source commit mismatch",
+    }[failure]
+    with pytest.raises(rp.ReleasePublishError, match=expected_error):
+        rp.verify_draft_assets("v0.4.0", commit, directory)
+    assert [arguments[:3] for arguments in calls] == [
+        ("gh", "release", "view"),
+        ("gh", "release", "download"),
+        ("mise", "run", "release:trust"),
+    ]
+    assert not any(arguments[:3] == ("gh", "release", "edit") for arguments in calls)
+
+
+def test_release_asset_temporary_directory_is_cleaned_when_verification_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    request = signed_request(tmp_path)
+    workflow = rp.WorkflowRun.model_validate(
+        workflow_run_payload(
+            status="completed", conclusion="success", jobs=required_workflow_jobs()
+        )
+    )
+    allocated: list[Path] = []
+
+    def fake_preflight(_tag: str, _notes: Path, _email: str, _key_item: str) -> rp.Request:
+        return request
+
+    def fake_execute(_request: rp.Request) -> rp.WorkflowRun:
+        return workflow
+
+    monkeypatch.setattr(rp, "preflight", fake_preflight)
+    monkeypatch.setattr(rp, "execute", fake_execute)
+
+    def fail_verification(_tag: str, _commit: str, directory: Path) -> rp.DraftRelease:
+        allocated.append(directory)
+        message = "fixture failure"
+        raise rp.ReleasePublishError(message)
+
+    monkeypatch.setattr(rp, "verify_draft_assets", fail_verification)
+    assert (
+        rp.main(
+            [
+                "--tag",
+                request.tag,
+                "--notes-file",
+                str(request.notes_file),
+                "--verified-email",
+                request.verified_email,
+                "--key-item",
+                request.key_item,
+            ]
+        )
+        == 1
+    )
+    capsys.readouterr()
+    assert len(allocated) == 1
+    assert not allocated[0].exists()

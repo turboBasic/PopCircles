@@ -7,7 +7,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Never
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
@@ -27,6 +27,7 @@ TOOLS = ("cargo", "gh", "git", "mise", "op", "ssh-keygen")
 RUN_APPEAR_TIMEOUT_S = 90
 RUN_COMPLETION_TIMEOUT_S = 90 * 60
 RUN_POLL_INTERVAL_S = 3
+EXPECTED_RELEASE_ASSETS = frozenset((*trust.payload_names(), trust.BUNDLE))
 
 
 class ReleasePublishError(Exception):
@@ -65,6 +66,21 @@ class WorkflowJob(BaseModel):
 
 class WorkflowRun(ListedRun):
     jobs: list[WorkflowJob]
+
+
+class ReleaseAsset(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    name: str
+
+
+class DraftRelease(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    tag_name: str = Field(alias="tagName")
+    is_draft: bool = Field(alias="isDraft")
+    url: str
+    assets: list[ReleaseAsset]
 
 
 def refuse(message: str) -> Never:
@@ -388,6 +404,88 @@ def wait_for_release_run(tag: str, commit: str) -> WorkflowRun:
         time.sleep(RUN_POLL_INTERVAL_S)
 
 
+def read_draft_release(tag: str) -> DraftRelease:
+    result = run(
+        "gh",
+        "release",
+        "view",
+        tag,
+        "--repo",
+        REPOSITORY,
+        "--json",
+        "tagName,isDraft,url,assets",
+    )
+    if result.returncode:
+        refuse(f"could not read draft release {tag}: {result.stderr.strip()}")
+    try:
+        release = DraftRelease.model_validate_json(result.stdout)
+    except ValidationError as error:
+        refuse(f"draft release {tag} returned malformed data: {error}")
+    if release.tag_name != tag:
+        refuse(f"draft release has tag {release.tag_name}, expected {tag}")
+    if not release.is_draft:
+        refuse(f"release {release.url} is already published; expected a draft")
+    names = [asset.name for asset in release.assets]
+    missing = sorted(EXPECTED_RELEASE_ASSETS - set(names))
+    extra = sorted(set(names) - EXPECTED_RELEASE_ASSETS)
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if missing or extra or duplicates:
+        refuse(
+            f"draft asset inventory mismatch: missing={missing or 'none'} "
+            f"extra={extra or 'none'} duplicates={duplicates or 'none'}"
+        )
+    return release
+
+
+def verify_draft_assets(tag: str, commit: str, directory: Path) -> DraftRelease:
+    if not directory.is_dir() or any(directory.iterdir()):
+        refuse("release asset download directory must be a fresh empty directory")
+    release = read_draft_release(tag)
+    result = run(
+        "gh",
+        "release",
+        "download",
+        tag,
+        "--repo",
+        REPOSITORY,
+        "--dir",
+        str(directory),
+    )
+    if result.returncode:
+        refuse(f"could not download draft assets for {tag}: {result.stderr.strip()}")
+    downloaded = list(directory.iterdir())
+    names = [path.name for path in downloaded]
+    missing = sorted(EXPECTED_RELEASE_ASSETS - set(names))
+    extra = sorted(set(names) - EXPECTED_RELEASE_ASSETS)
+    invalid = sorted(path.name for path in downloaded if path.is_symlink() or not path.is_file())
+    if missing or extra or invalid:
+        refuse(
+            f"downloaded asset inventory mismatch: missing={missing or 'none'} "
+            f"extra={extra or 'none'} invalid={invalid or 'none'}"
+        )
+    env = os.environ.copy()
+    env["GH_REPO"] = REPOSITORY
+    result = run(
+        "mise",
+        "run",
+        "release:trust",
+        "--",
+        "assets",
+        "--directory",
+        str(directory),
+        "--bundle",
+        str(directory / trust.BUNDLE),
+        "--tag",
+        tag,
+        "--commit",
+        commit,
+        env=env,
+    )
+    if result.returncode:
+        refuse(f"release assets for {tag} failed trust verification: {result.stderr.strip()}")
+    return release
+
+
 def execute(request: Request) -> WorkflowRun:
     smoke = run("mise", "run", "release:smoke")
     if smoke.returncode:
@@ -410,8 +508,11 @@ def main(argv: list[str] | None = None) -> int:
         request = preflight(args.tag, args.notes_file, args.verified_email, args.key_item)
         print(f"release preflight passed for {request.tag} at {request.commit}")
         workflow_run = execute(request)
-        print(f"pushed signed tag {request.tag} at {request.commit}")
-        print(f"verified release workflow {workflow_run.url}")
+        with TemporaryDirectory(prefix="release-publish-") as temporary:
+            release = verify_draft_assets(request.tag, request.commit, Path(temporary))
+            print(f"pushed signed tag {request.tag} at {request.commit}")
+            print(f"verified release workflow {workflow_run.url}")
+            print(f"verified draft release {release.url} with {len(release.assets)} assets")
     except (ReleasePublishError, ValidationError) as error:
         print(f"release publish refused: {error}", file=sys.stderr)
         return 1
