@@ -209,48 +209,38 @@ declares.
 
 1. Bump `version` in `[workspace.package]`, which is the only place it lives, and land it on `main` like
    any other change. Every report snapshot moves with it, because every document carries `tool_version`.
-2. Sign the merged commit's tag `vX.Y.Z` for that same version and push the tag. The gate compares the
-   two and refuses a mismatched tag, so a mismatch costs a run rather than a wrong binary.
-   Register the public key once as a **signing key** on `turboBasic`, and use an email verified on that
-   account as the tagger email. Supply the agent-backed public key and Git settings per invocation; the
-   private key stays in 1Password:
+2. Register the public key from a 1Password SSH Key item as a **signing key** on `turboBasic`, and use
+   an email verified on that account as the tagger email. Configure the 1Password SSH agent and select
+   the item containing that key. The private key stays in 1Password; `SSH_AUTH_SOCK` must point to the
+   configured agent socket. Write the release notes by hand. They must state that `schema_version` is
+   a contract across releases and that this release may invalidate a cache or ledger, which must then
+   be rebuilt. A commit range cannot provide that compatibility statement.
+3. Run the publisher once from the clean checkout. It checks the current `main` commit and version,
+   refuses existing local/remote tags and releases, runs the target build smoke, signs and pushes the
+   annotated SSH tag, waits for that tag's exact workflow run, and verifies all nine draft assets and
+   their provenance. The authority is `turboBasic`'s current GitHub SSH signing keys, including
+   rotations and removals. Both SSH verification and GitHub's verified-tag result must succeed.
 
    ```sh
-   SSH_AUTH_SOCK="$signing_agent_socket" git -c gpg.format=ssh \
-     -c user.signingkey="$signing_public_key" -c user.email="$verified_email" \
-     tag -s vX.Y.Z -m 'Release vX.Y.Z' "$merged_commit"
-   git push origin refs/tags/vX.Y.Z
+   SSH_AUTH_SOCK="/path/to/configured-1password-agent.sock" mise run release:publish -- \
+     --tag vX.Y.Z \
+     --notes-file PATH \
+     --verified-email EMAIL \
+     --key-item ITEM
    ```
 
-   The authority is `turboBasic`'s current GitHub SSH signing keys, including rotations and removals,
-   rather than repository-pinned keys. Both SSH verification and GitHub's verified-tag result must
-   succeed. The source gate refuses lightweight, nested, unsigned, untrusted or mismatched tags,
-   existing releases (drafts included) and lookup errors before building.
-   Historical unsigned tags remain unchanged and do not satisfy this prospective policy.
-3. Write the notes by hand, then publish. The workflow attaches nine assets to a **draft** with an
-   empty body — each target's standalone binary, binary checksum, complete archive, and archive
-   checksum, plus one `provenance.sigstore.json` bundle attesting all eight payloads — so nothing is
-   available to a fetcher until you publish it. The notes have
-   to say that `schema_version` is a contract across releases while a cache or a ledger may be
-   invalidated by this one and rebuilt, and nothing can generate that from a commit range. Publish
-   only after you have downloaded all nine draft assets and verified them against their bundle, with
-   the expected tag and source commit. Run `mise run release:trust -- assets --directory DIR --bundle
-   DIR/provenance.sigstore.json --tag vX.Y.Z --commit SHA` with
-   `GH_REPO=turboBasic/PopCircles`. Publish only a draft whose run passed `authorize`
-   and attestation, then `gh release edit vX.Y.Z --draft=false`. The Homebrew tap in #61 may reference
-   these assets only after the published release makes them available.
+   `ITEM` selects the 1Password SSH Key item; `PATH` names the notes file. The publisher prints the
+   verified tag, source commit, workflow, assets, and notes, then asks once before changing the Release
+   from draft to published. Answer yes only after reviewing that summary. Cancellation, a noninteractive
+   run, failed checks, changed assets, or an ambiguous GitHub result stops without retrying the
+   publication edit. The Homebrew tap in #61 may reference the assets only after the verified release
+   is published.
 
-When a run fails, inspect release state before retrying; a lookup error does not establish absence.
-
-- **No release exists.** The tag is still retractable and the version is not spent. Re-run the
-  workflow if the cause was the runner rather than the commit; otherwise explicitly delete the
-  unpublished tag, fix the cause, and sign the same version again.
-- **An incomplete draft exists.** Explicitly delete it as a maintainer before any rerun, including
-  after runner failures; the workflow refuses existing releases. If the commit must change, explicitly
-  delete the unpublished tag too before signing its replacement.
-- **It is published.** That version is spent, so the next attempt is a version bump rather than a moved
-  tag — a tag that moves lies to everyone who already fetched it. Publishing the draft is therefore the
-  one step in this sequence that cannot be taken back, which is why it is yours and not the workflow's.
+When any step fails, stop and inspect the tag, workflow, and Release state before deciding on recovery.
+The command does not delete tags or drafts, and an API lookup error does not prove that an object is
+absent. Do not retry blindly or move a tag: if a release is already published, that version is spent
+and the next attempt requires a version bump. Historical unsigned tags remain unchanged and do not
+satisfy this prospective signing policy.
 
 ### Updating the Homebrew tap
 
