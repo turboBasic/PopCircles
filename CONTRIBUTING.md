@@ -233,8 +233,8 @@ declares.
    verified tag, source commit, workflow, assets, and notes, then asks once before changing the Release
    from draft to published. Answer yes only after reviewing that summary. Cancellation, a noninteractive
    run, failed checks, changed assets, or an ambiguous GitHub result stops without retrying the
-   publication edit. The Homebrew tap in #61 may reference the assets only after the verified release
-   is published.
+   publication edit. Declining confirmation leaves the draft unchanged and exits successfully. The
+   Homebrew tap in #61 may reference the assets only after the verified release is published.
 
 When any step fails, stop and inspect the tag, workflow, and Release state before deciding on recovery.
 The command does not delete tags or drafts, and an API lookup error does not prove that an object is
