@@ -2,6 +2,7 @@ import base64
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Never
 
@@ -13,6 +14,8 @@ import repo_tools.release.trust as rt
 COMMIT = "a" * 40
 VERSION = "0.4.0"
 KEY_DATA = base64.b64encode(b"fixture").decode()
+RUN_ID = 501
+RUN_URL = f"https://github.com/{rp.REPOSITORY}/actions/runs/{RUN_ID}"
 
 
 def fake_socket(_: Path) -> bool:
@@ -29,6 +32,56 @@ def ignore_tag(*_args: str) -> None:
 
 def fail_unexpected(arguments: tuple[str, ...]) -> Never:
     raise AssertionError(arguments)
+
+
+def required_workflow_jobs() -> list[dict[str, str]]:
+    jobs = [
+        {"name": name, "status": "completed", "conclusion": "success", "url": RUN_URL}
+        for name in ("authorize", "gate", "attest", "publish")
+    ]
+    for triple, runner in (
+        ("aarch64-apple-darwin", "macos-15"),
+        ("x86_64-unknown-linux-gnu", "ubuntu-24.04"),
+    ):
+        jobs.extend(
+            {
+                "name": name,
+                "status": "completed",
+                "conclusion": "success",
+                "url": RUN_URL,
+            }
+            for name in (
+                f"build / Private Python runtime ({triple})",
+                f"build / build ({runner}, {triple})",
+                f"build / assemble ({runner}, {triple})",
+            )
+        )
+    return jobs
+
+
+def workflow_run_payload(
+    *, status: str, conclusion: str | None, jobs: list[dict[str, str]]
+) -> dict[str, object]:
+    return {
+        "databaseId": RUN_ID,
+        "headBranch": "v0.4.0",
+        "headSha": COMMIT,
+        "status": status,
+        "conclusion": conclusion,
+        "jobs": jobs,
+        "url": RUN_URL,
+    }
+
+
+def listed_run_payload(*, tag: str = "v0.4.0", sha: str = COMMIT) -> dict[str, object]:
+    return {
+        "databaseId": RUN_ID,
+        "headBranch": tag,
+        "headSha": sha,
+        "status": "queued",
+        "conclusion": None,
+        "url": RUN_URL,
+    }
 
 
 @pytest.fixture
@@ -225,6 +278,18 @@ def test_smoke_precedes_signed_tag_and_only_that_tag_is_pushed(
 
     monkeypatch.setattr(rp, "require_no_tag", no_tag)
     monkeypatch.setattr(rt, "require_absent", no_release)
+
+    def wait_for_run(tag: str, commit: str) -> rp.WorkflowRun:
+        assert tag == "v0.4.0"
+        assert commit == COMMIT
+        events.append("workflow verified")
+        return rp.WorkflowRun.model_validate(
+            workflow_run_payload(
+                status="completed", conclusion="success", jobs=required_workflow_jobs()
+            )
+        )
+
+    monkeypatch.setattr(rp, "wait_for_release_run", wait_for_run)
     signed_key = " ".join(public.split(" ", 2)[:2])
     signing_command = (
         "git",
@@ -294,6 +359,7 @@ def test_smoke_precedes_signed_tag_and_only_that_tag_is_pushed(
     rp.execute(signed_request(tmp_path))
     assert events.index("smoke") < events.index("source") < events.index("op public key")
     assert events.index("smoke") < events.index("sign tag") < events.index("push tag")
+    assert events.index("push tag") < events.index("workflow verified")
     assert [arguments for arguments, _ in calls if arguments[:2] == ("git", "push")] == [
         ("git", "push", "origin", "refs/tags/v0.4.0")
     ]
@@ -399,3 +465,156 @@ def test_failed_tag_push_is_reported_without_cleanup_or_retry(
         rp.execute(signed_request(tmp_path))
     assert events == ["push"]
     assert "GitHub tag ruleset bypass warning" not in capsys.readouterr().err
+
+
+def test_release_run_is_polled_by_id_until_all_required_jobs_succeed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listed = json.dumps([listed_run_payload()])
+    views = [
+        workflow_run_payload(status="in_progress", conclusion=None, jobs=[]),
+        workflow_run_payload(
+            status="completed", conclusion="success", jobs=required_workflow_jobs()
+        ),
+    ]
+    view_ids: list[str] = []
+
+    def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(time, "sleep", no_sleep)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if arguments[:3] == ("gh", "run", "list"):
+            assert "--workflow" in arguments
+            assert "release.yml" in arguments
+            assert "--branch" in arguments
+            assert "v0.4.0" in arguments
+            return subprocess.CompletedProcess(arguments, 0, listed, "")
+        if arguments[:3] == ("gh", "run", "view"):
+            view_ids.append(arguments[3])
+            assert arguments[3] == str(RUN_ID)
+            payload = views.pop(0)
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(payload), "")
+        fail_unexpected(arguments)
+
+    monkeypatch.setattr(rp, "run", run)
+    result = rp.wait_for_release_run("v0.4.0", COMMIT)
+    assert result.database_id == RUN_ID
+    assert result.url == RUN_URL
+    assert view_ids == [str(RUN_ID), str(RUN_ID)]
+
+
+@pytest.mark.parametrize(
+    ("tag", "sha", "message"),
+    [
+        ("v0.4.1", COMMIT, "different tag"),
+        ("v0.4.0", "b" * 40, "expected"),
+    ],
+)
+def test_wrong_release_tag_or_source_commit_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tag: str, sha: str, message: str
+) -> None:
+    payload = json.dumps([listed_run_payload(tag=tag, sha=sha)])
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(arguments, 0, payload, "")
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match=message):
+        rp.find_release_run("v0.4.0", COMMIT)
+
+
+def test_ambiguous_release_runs_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = json.dumps([listed_run_payload(), listed_run_payload()])
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(arguments, 0, payload, "")
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="multiple release workflow runs"):
+        rp.find_release_run("v0.4.0", COMMIT)
+
+
+def test_release_run_lookup_errors_fail_without_follow_up_operations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, ...]] = []
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 1, "", "lookup failed")
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="lookup failed"):
+        rp.find_release_run("v0.4.0", COMMIT)
+    assert len(calls) == 1
+    assert not any(arguments[:2] == ("gh", "release") for arguments in calls)
+    assert not any(arguments[:3] == ("gh", "run", "download") for arguments in calls)
+
+
+def test_missing_release_run_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(rp, "RUN_APPEAR_TIMEOUT_S", 0)
+    monkeypatch.setattr(time, "monotonic", lambda: 0.0)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 0, "[]", "")
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="appeared within"):
+        rp.find_release_run("v0.4.0", COMMIT)
+    assert len(calls) == 1
+
+
+def test_incomplete_release_run_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rp, "RUN_COMPLETION_TIMEOUT_S", 0)
+    monkeypatch.setattr(time, "monotonic", lambda: 0.0)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if arguments[:3] == ("gh", "run", "list"):
+            return subprocess.CompletedProcess(arguments, 0, json.dumps([listed_run_payload()]), "")
+        if arguments[:3] == ("gh", "run", "view"):
+            pending = workflow_run_payload(status="queued", conclusion=None, jobs=[])
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(pending), "")
+        fail_unexpected(arguments)
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="did not complete"):
+        rp.wait_for_release_run("v0.4.0", COMMIT)
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "skipped"])
+def test_failed_or_skipped_required_job_fails_even_if_run_conclusion_is_success(
+    monkeypatch: pytest.MonkeyPatch, conclusion: str
+) -> None:
+    jobs = required_workflow_jobs()
+    target = next(job for job in jobs if job["name"] == "publish")
+    target["conclusion"] = conclusion
+    payload = workflow_run_payload(status="completed", conclusion="success", jobs=jobs)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if arguments[:3] == ("gh", "run", "list"):
+            return subprocess.CompletedProcess(arguments, 0, json.dumps([listed_run_payload()]), "")
+        return subprocess.CompletedProcess(arguments, 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="required job publish concluded"):
+        rp.wait_for_release_run("v0.4.0", COMMIT)
+
+
+def test_completed_run_missing_a_required_stage_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    jobs = [job for job in required_workflow_jobs() if job["name"] != "publish"]
+    payload = workflow_run_payload(status="completed", conclusion="success", jobs=jobs)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if arguments[:3] == ("gh", "run", "list"):
+            return subprocess.CompletedProcess(arguments, 0, json.dumps([listed_run_payload()]), "")
+        return subprocess.CompletedProcess(arguments, 0, json.dumps(payload), "")
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="publish"):
+        rp.wait_for_release_run("v0.4.0", COMMIT)

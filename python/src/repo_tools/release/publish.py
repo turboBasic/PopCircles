@@ -4,12 +4,13 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Never
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from repo_tools.release import trust
 
@@ -23,6 +24,9 @@ PUBLIC_KEY_PATTERN = re.compile(
     r"[A-Za-z0-9+/]+={0,3}(?: [^\r\n]*)?\Z"
 )
 TOOLS = ("cargo", "gh", "git", "mise", "op", "ssh-keygen")
+RUN_APPEAR_TIMEOUT_S = 90
+RUN_COMPLETION_TIMEOUT_S = 90 * 60
+RUN_POLL_INTERVAL_S = 3
 
 
 class ReleasePublishError(Exception):
@@ -37,6 +41,30 @@ class Request:
     verified_email: str
     key_item: str
     signing_agent: Path
+
+
+class ListedRun(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    database_id: int = Field(alias="databaseId")
+    head_branch: str = Field(alias="headBranch")
+    head_sha: str = Field(alias="headSha")
+    status: str
+    conclusion: str | None = None
+    url: str
+
+
+class WorkflowJob(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    name: str
+    status: str
+    conclusion: str | None = None
+    url: str
+
+
+class WorkflowRun(ListedRun):
+    jobs: list[WorkflowJob]
 
 
 def refuse(message: str) -> Never:
@@ -214,7 +242,153 @@ def push_tag(request: Request) -> None:
         )
 
 
-def execute(request: Request) -> None:
+def matching_release_runs(tag: str) -> list[ListedRun]:
+    result = run(
+        "gh",
+        "run",
+        "list",
+        "--repo",
+        REPOSITORY,
+        "--workflow",
+        "release.yml",
+        "--event",
+        "push",
+        "--branch",
+        tag,
+        "--limit",
+        "100",
+        "--json",
+        "databaseId,headBranch,headSha,status,conclusion,url",
+    )
+    if result.returncode:
+        refuse(f"release workflow lookup failed: {result.stderr.strip()}")
+    try:
+        runs = TypeAdapter(list[ListedRun]).validate_json(result.stdout)
+    except ValidationError as error:
+        refuse(f"release workflow lookup returned malformed data: {error}")
+    if any(item.head_branch != tag for item in runs):
+        refuse(f"release workflow lookup returned a run for a different tag than {tag}")
+    return runs
+
+
+def find_release_run(tag: str, commit: str) -> ListedRun:
+    deadline = time.monotonic() + RUN_APPEAR_TIMEOUT_S
+    while True:
+        runs = matching_release_runs(tag)
+        if len(runs) > 1:
+            refuse(f"multiple release workflow runs found for {tag}; inspect them manually")
+        if runs:
+            candidate = runs[0]
+            if candidate.head_sha != commit:
+                refuse(
+                    f"release workflow run {candidate.url} names {candidate.head_sha}, "
+                    f"expected {commit}"
+                )
+            return candidate
+        if time.monotonic() >= deadline:
+            refuse(f"no release workflow run for {tag} appeared within {RUN_APPEAR_TIMEOUT_S}s")
+        time.sleep(RUN_POLL_INTERVAL_S)
+
+
+def required_jobs(jobs: list[WorkflowJob]) -> dict[str, list[WorkflowJob]]:
+    found = {
+        name: [job for job in jobs if job.name.strip().casefold() == name]
+        for name in ("authorize", "gate", "attest", "publish")
+    }
+    for triple in trust.TRIPLES:
+        for label, prefix in (
+            ("private Python runtime", "private python runtime"),
+            ("native build", "build"),
+            ("archive assembly", "assemble"),
+        ):
+            key = f"{triple} {label}"
+            found[key] = [
+                job
+                for job in jobs
+                if job.name.casefold().startswith("build /")
+                and job.name.casefold().split("/", 1)[1].strip().startswith(prefix)
+                and triple in job.name
+            ]
+    return found
+
+
+def verify_workflow_jobs(jobs: list[WorkflowJob]) -> None:
+    required = required_jobs(jobs)
+    missing = [name for name, matches in required.items() if not matches]
+    ambiguous = [name for name, matches in required.items() if len(matches) > 1]
+    if missing or ambiguous:
+        refuse(
+            f"release workflow required jobs are missing={missing or 'none'} "
+            f"ambiguous={ambiguous or 'none'}"
+        )
+    failures = [
+        f"{name}: {job.conclusion or job.status} ({job.url})"
+        for name, matches in required.items()
+        for job in matches
+        if job.status != "completed" or job.conclusion != "success"
+    ]
+    if failures:
+        refuse(f"release workflow required jobs did not all succeed: {'; '.join(failures)}")
+
+
+def view_release_run(run_id: int) -> WorkflowRun:
+    result = run(
+        "gh",
+        "run",
+        "view",
+        str(run_id),
+        "--repo",
+        REPOSITORY,
+        "--json",
+        "databaseId,headBranch,headSha,status,conclusion,jobs,url",
+    )
+    if result.returncode:
+        refuse(f"could not read release workflow run {run_id}: {result.stderr.strip()}")
+    try:
+        return WorkflowRun.model_validate_json(result.stdout)
+    except ValidationError as error:
+        refuse(f"release workflow run {run_id} returned malformed data: {error}")
+
+
+def wait_for_release_run(tag: str, commit: str) -> WorkflowRun:
+    listed = find_release_run(tag, commit)
+    deadline = time.monotonic() + RUN_COMPLETION_TIMEOUT_S
+    while True:
+        current = view_release_run(listed.database_id)
+        if (
+            current.database_id != listed.database_id
+            or current.head_branch != tag
+            or current.head_sha != commit
+            or current.url != listed.url
+        ):
+            refuse(f"release workflow run {listed.url} changed identity while polling")
+        required = required_jobs(current.jobs)
+        for name, matches in required.items():
+            for job in matches:
+                if job.conclusion is not None and job.conclusion != "success":
+                    refuse(
+                        f"release workflow required job {name} concluded "
+                        f"{job.conclusion}: {job.url}"
+                    )
+        if current.status == "completed":
+            if current.conclusion != "success":
+                refuse(
+                    f"release workflow run {current.url} concluded "
+                    f"{current.conclusion or 'without a conclusion'}"
+                )
+            verify_workflow_jobs(current.jobs)
+            return current
+        if current.status not in {"queued", "in_progress", "requested", "waiting", "pending"}:
+            refuse(f"release workflow run {current.url} has unknown status {current.status}")
+        if time.monotonic() >= deadline:
+            refuse(
+                f"release workflow run {current.url} did not complete "
+                f"within {RUN_COMPLETION_TIMEOUT_S}s"
+            )
+        time.sleep(RUN_POLL_INTERVAL_S)
+
+
+def execute(request: Request) -> WorkflowRun:
     smoke = run("mise", "run", "release:smoke")
     if smoke.returncode:
         refuse(f"release smoke failed; no tag was created: {smoke.stderr.strip()}")
@@ -222,6 +396,7 @@ def execute(request: Request) -> None:
     key = public_key(request.key_item)
     create_tag(request, key)
     push_tag(request)
+    return wait_for_release_run(request.tag, request.commit)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -234,8 +409,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         request = preflight(args.tag, args.notes_file, args.verified_email, args.key_item)
         print(f"release preflight passed for {request.tag} at {request.commit}")
-        execute(request)
+        workflow_run = execute(request)
         print(f"pushed signed tag {request.tag} at {request.commit}")
+        print(f"verified release workflow {workflow_run.url}")
     except (ReleasePublishError, ValidationError) as error:
         print(f"release publish refused: {error}", file=sys.stderr)
         return 1
