@@ -354,6 +354,11 @@ run = "uv run repo-tools release smoke"
 description = "Verify release authorization against the designated GitHub account"
 run = "uv run repo-tools release trust"
 
+# Requires a maintainer's explicit confirmation before promoting the verified draft.
+[tasks."release:publish"]
+description = "Create and publish a verified signed release"
+run = "uv run repo-tools release publish"
+
 # Stages a tap formula only after the public release assets and their attestations are verified.
 [tasks."homebrew:update"]
 description = "Stage a Homebrew formula from a verified published release"

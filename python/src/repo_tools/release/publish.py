@@ -1,0 +1,641 @@
+import argparse
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from typing import Never
+
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+
+from repo_tools.release import trust
+
+REPOSITORY = "turboBasic/PopCircles"
+REPO_ROOT = Path(__file__).resolve().parents[4]
+TAG_PATTERN = re.compile(r"v(?P<version>(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))\Z")
+COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}\Z")
+PUBLIC_KEY_PATTERN = re.compile(
+    r"(?:ssh-(?:ed25519|rsa)|ecdsa-sha2-[A-Za-z0-9-]+|"
+    r"sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-[A-Za-z0-9-]+@openssh\.com) "
+    r"[A-Za-z0-9+/]+={0,3}(?: [^\r\n]*)?\Z"
+)
+TOOLS = ("cargo", "gh", "git", "mise", "op", "ssh-keygen")
+RUN_APPEAR_TIMEOUT_S = 90
+RUN_COMPLETION_TIMEOUT_S = 90 * 60
+RUN_POLL_INTERVAL_S = 3
+EXPECTED_RELEASE_ASSETS = frozenset((*trust.payload_names(), trust.BUNDLE))
+
+
+class ReleasePublishError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class Request:
+    tag: str
+    commit: str
+    notes_file: Path
+    verified_email: str
+    key_item: str
+    signing_agent: Path
+
+
+class ListedRun(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    database_id: int = Field(alias="databaseId")
+    head_branch: str = Field(alias="headBranch")
+    head_sha: str = Field(alias="headSha")
+    status: str
+    conclusion: str | None = None
+    url: str
+
+
+class WorkflowJob(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    name: str
+    status: str
+    conclusion: str | None = None
+    url: str
+
+
+class WorkflowRun(ListedRun):
+    jobs: list[WorkflowJob]
+
+
+class ReleaseAsset(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    name: str
+    verified_digest: str | None = None
+
+
+class RemoteReleaseAsset(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    name: str
+    digest: str
+
+
+class DraftRelease(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    database_id: int = Field(alias="databaseId")
+    tag_name: str = Field(alias="tagName")
+    is_draft: bool = Field(alias="isDraft")
+    url: str
+    assets: list[ReleaseAsset]
+
+
+def refuse(message: str) -> Never:
+    raise ReleasePublishError(message)
+
+
+def run(*arguments: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(  # noqa: S603 — argv only, validated tag and repository paths
+            arguments, cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False
+        )
+    except OSError as error:
+        refuse(f"could not run {arguments[0]}: {error}")
+
+
+def checked(*arguments: str) -> str:
+    result = run(*arguments)
+    if result.returncode:
+        refuse(f"{arguments[0]} failed: {result.stderr.strip()}")
+    return result.stdout.strip()
+
+
+def workspace_version() -> str:
+    metadata = TypeAdapter(dict[str, object]).validate_json(
+        checked("cargo", "metadata", "--format-version", "1", "--no-deps")
+    )
+    packages = TypeAdapter(list[dict[str, object]]).validate_python(
+        metadata.get("packages"), strict=True
+    )
+    versions = [
+        package.get("version") for package in packages if package.get("name") == "popcircles-cli"
+    ]
+    if len(versions) != 1 or not isinstance(versions[0], str):
+        refuse("cargo metadata did not identify exactly one popcircles-cli version")
+    return versions[0]
+
+
+def require_clean_main() -> str:
+    branch = checked("git", "rev-parse", "--abbrev-ref", "HEAD")
+    if branch != "main":
+        refuse(f"release source must be checked out on main, found {branch}")
+    if checked("git", "status", "--porcelain", "--untracked-files=all"):
+        refuse("release source must have a clean working tree")
+    commit = checked("git", "rev-parse", "HEAD")
+    if not COMMIT_PATTERN.fullmatch(commit):
+        refuse("HEAD is not a full commit SHA")
+    tracking = checked("git", "rev-parse", "origin/main")
+    if commit != tracking:
+        refuse(f"main HEAD {commit[:12]} does not match origin/main {tracking[:12]}")
+    remote_sha, separator, remote_ref = checked(
+        "git", "ls-remote", "origin", "refs/heads/main"
+    ).partition("\t")
+    if not separator or remote_ref != "refs/heads/main" or not COMMIT_PATTERN.fullmatch(remote_sha):
+        refuse("could not establish the current origin/main commit")
+    if commit != remote_sha:
+        refuse(f"main HEAD {commit[:12]} does not match current origin/main {remote_sha[:12]}")
+    return commit
+
+
+def require_no_tag(tag: str) -> None:
+    local = run("git", "show-ref", "--verify", "--quiet", f"refs/tags/{tag}")
+    if local.returncode == 0:
+        refuse(f"local tag {tag} already exists")
+    if local.returncode != 1:
+        refuse(f"could not establish local tag state for {tag}: {local.stderr.strip()}")
+    remote = checked("git", "ls-remote", "origin", f"refs/tags/{tag}")
+    if remote:
+        refuse(f"origin tag {tag} already exists")
+
+
+def require_notes(path: Path) -> Path:
+    try:
+        resolved = path.expanduser().resolve(strict=True)
+        if not resolved.is_file() or not resolved.read_text(encoding="utf-8").strip():
+            refuse("release notes file must be a readable nonempty file")
+    except (OSError, UnicodeError) as error:
+        refuse(f"release notes file is not readable: {error}")
+    return resolved
+
+
+def preflight(tag: str, notes_file: Path, verified_email: str, key_item: str) -> Request:
+    match = TAG_PATTERN.fullmatch(tag)
+    if match is None:
+        refuse("tag must have the form vX.Y.Z with no leading zeroes")
+    if (
+        not verified_email.strip()
+        or "@" not in verified_email
+        or any(character.isspace() for character in verified_email)
+    ):
+        refuse("supply a GitHub-verified tagger email with --verified-email")
+    if not key_item.strip() or any(character in key_item for character in "\r\n"):
+        refuse("select a 1Password SSH Key item with --key-item")
+    notes = require_notes(notes_file)
+    missing = [tool for tool in TOOLS if shutil.which(tool) is None]
+    if missing:
+        refuse(f"required release tools are missing from PATH: {', '.join(missing)}")
+    agent = os.environ.get("SSH_AUTH_SOCK")
+    if not agent or not Path(agent).is_socket():
+        refuse("SSH_AUTH_SOCK must name the configured 1Password signing-agent socket")
+    version = workspace_version()
+    if match.group("version") != version:
+        refuse(f"tag {tag} does not match workspace version {version}")
+    commit = require_clean_main()
+    require_no_tag(tag)
+    try:
+        trust.require_absent(REPOSITORY, tag)
+    except (trust.TrustError, ValidationError, OSError) as error:
+        refuse(str(error))
+    return Request(tag, commit, notes, verified_email, key_item.strip(), Path(agent))
+
+
+def public_key(item: str) -> str:
+    result = run("op", "item", "get", item, "--fields", "label=public key")
+    if result.returncode:
+        refuse(f"1Password could not read the public key field: {result.stderr.strip()}")
+    value = result.stdout.strip()
+    if not PUBLIC_KEY_PATTERN.fullmatch(value):
+        refuse("the selected 1Password item has no valid public key field")
+    with NamedTemporaryFile(mode="w", encoding="utf-8", prefix="release-public-key-") as key_file:
+        key_file.write(" ".join(value.split(" ", 2)[:2]) + "\n")
+        key_file.flush()
+        checked("ssh-keygen", "-l", "-f", key_file.name)
+    return " ".join(value.split(" ", 2)[:2])
+
+
+def require_source(request: Request) -> None:
+    commit = require_clean_main()
+    if commit != request.commit:
+        refuse(f"main moved during release smoke: expected {request.commit}, found {commit}")
+    require_no_tag(request.tag)
+    try:
+        trust.require_absent(REPOSITORY, request.tag)
+    except (trust.TrustError, ValidationError, OSError) as error:
+        refuse(str(error))
+
+
+def create_tag(request: Request, key: str) -> None:
+    if not request.signing_agent.is_socket():
+        refuse("the configured 1Password signing-agent socket is no longer available")
+    env = os.environ.copy()
+    env["SSH_AUTH_SOCK"] = str(request.signing_agent)
+    env["GIT_COMMITTER_EMAIL"] = request.verified_email
+    result = run(
+        "git",
+        "-c",
+        "gpg.format=ssh",
+        "-c",
+        f"user.signingkey=key::{key}",
+        "-c",
+        f"user.email={request.verified_email}",
+        "tag",
+        "-s",
+        "-m",
+        f"Release {request.tag}",
+        request.tag,
+        request.commit,
+        env=env,
+    )
+    if result.returncode:
+        refuse(f"could not create signed tag {request.tag}: {result.stderr.strip()}")
+    object_type = checked("git", "cat-file", "-t", f"refs/tags/{request.tag}")
+    tagged_commit = checked("git", "rev-parse", f"refs/tags/{request.tag}^{{}}")
+    if object_type != "tag" or tagged_commit != request.commit:
+        refuse(f"created tag {request.tag} is not an annotated tag for {request.commit}")
+
+
+def push_tag(request: Request) -> None:
+    result = run("git", "push", "origin", f"refs/tags/{request.tag}")
+    warning_lines = [line for line in result.stderr.splitlines() if "bypass" in line.lower()]
+    for line in warning_lines:
+        print(f"GitHub tag ruleset bypass warning: {line}", file=sys.stderr)
+    if result.returncode:
+        refuse(
+            f"push of {request.tag} was rejected; local tag left untouched: {result.stderr.strip()}"
+        )
+
+
+def matching_release_runs(tag: str) -> list[ListedRun]:
+    result = run(
+        "gh",
+        "run",
+        "list",
+        "--repo",
+        REPOSITORY,
+        "--workflow",
+        "release.yml",
+        "--event",
+        "push",
+        "--branch",
+        tag,
+        "--limit",
+        "100",
+        "--json",
+        "databaseId,headBranch,headSha,status,conclusion,url",
+    )
+    if result.returncode:
+        refuse(f"release workflow lookup failed: {result.stderr.strip()}")
+    try:
+        runs = TypeAdapter(list[ListedRun]).validate_json(result.stdout)
+    except ValidationError as error:
+        refuse(f"release workflow lookup returned malformed data: {error}")
+    if any(item.head_branch != tag for item in runs):
+        refuse(f"release workflow lookup returned a run for a different tag than {tag}")
+    return runs
+
+
+def find_release_run(tag: str, commit: str) -> ListedRun:
+    deadline = time.monotonic() + RUN_APPEAR_TIMEOUT_S
+    while True:
+        runs = matching_release_runs(tag)
+        if len(runs) > 1:
+            refuse(f"multiple release workflow runs found for {tag}; inspect them manually")
+        if runs:
+            candidate = runs[0]
+            if candidate.head_sha != commit:
+                refuse(
+                    f"release workflow run {candidate.url} names {candidate.head_sha}, "
+                    f"expected {commit}"
+                )
+            return candidate
+        if time.monotonic() >= deadline:
+            refuse(f"no release workflow run for {tag} appeared within {RUN_APPEAR_TIMEOUT_S}s")
+        time.sleep(RUN_POLL_INTERVAL_S)
+
+
+def required_jobs(jobs: list[WorkflowJob]) -> dict[str, list[WorkflowJob]]:
+    found = {
+        name: [job for job in jobs if job.name.strip().casefold() == name]
+        for name in ("authorize", "gate", "attest", "publish")
+    }
+    for triple in trust.TRIPLES:
+        for label, prefix in (
+            ("private Python runtime", "private python runtime"),
+            ("native build", "build"),
+            ("archive assembly", "assemble"),
+        ):
+            key = f"{triple} {label}"
+            found[key] = [
+                job
+                for job in jobs
+                if job.name.casefold().startswith("build /")
+                and job.name.casefold().split("/", 1)[1].strip().startswith(prefix)
+                and triple in job.name
+            ]
+    return found
+
+
+def verify_workflow_jobs(jobs: list[WorkflowJob]) -> None:
+    required = required_jobs(jobs)
+    missing = [name for name, matches in required.items() if not matches]
+    ambiguous = [name for name, matches in required.items() if len(matches) > 1]
+    if missing or ambiguous:
+        refuse(
+            f"release workflow required jobs are missing={missing or 'none'} "
+            f"ambiguous={ambiguous or 'none'}"
+        )
+    failures = [
+        f"{name}: {job.conclusion or job.status} ({job.url})"
+        for name, matches in required.items()
+        for job in matches
+        if job.status != "completed" or job.conclusion != "success"
+    ]
+    if failures:
+        refuse(f"release workflow required jobs did not all succeed: {'; '.join(failures)}")
+
+
+def view_release_run(run_id: int) -> WorkflowRun:
+    result = run(
+        "gh",
+        "run",
+        "view",
+        str(run_id),
+        "--repo",
+        REPOSITORY,
+        "--json",
+        "databaseId,headBranch,headSha,status,conclusion,jobs,url",
+    )
+    if result.returncode:
+        refuse(f"could not read release workflow run {run_id}: {result.stderr.strip()}")
+    try:
+        return WorkflowRun.model_validate_json(result.stdout)
+    except ValidationError as error:
+        refuse(f"release workflow run {run_id} returned malformed data: {error}")
+
+
+def wait_for_release_run(tag: str, commit: str) -> WorkflowRun:
+    listed = find_release_run(tag, commit)
+    deadline = time.monotonic() + RUN_COMPLETION_TIMEOUT_S
+    while True:
+        current = view_release_run(listed.database_id)
+        if (
+            current.database_id != listed.database_id
+            or current.head_branch != tag
+            or current.head_sha != commit
+            or current.url != listed.url
+        ):
+            refuse(f"release workflow run {listed.url} changed identity while polling")
+        required = required_jobs(current.jobs)
+        for name, matches in required.items():
+            for job in matches:
+                if job.conclusion is not None and job.conclusion != "success":
+                    refuse(
+                        f"release workflow required job {name} concluded "
+                        f"{job.conclusion}: {job.url}"
+                    )
+        if current.status == "completed":
+            if current.conclusion != "success":
+                refuse(
+                    f"release workflow run {current.url} concluded "
+                    f"{current.conclusion or 'without a conclusion'}"
+                )
+            verify_workflow_jobs(current.jobs)
+            return current
+        if current.status not in {"queued", "in_progress", "requested", "waiting", "pending"}:
+            refuse(f"release workflow run {current.url} has unknown status {current.status}")
+        if time.monotonic() >= deadline:
+            refuse(
+                f"release workflow run {current.url} did not complete "
+                f"within {RUN_COMPLETION_TIMEOUT_S}s"
+            )
+        time.sleep(RUN_POLL_INTERVAL_S)
+
+
+def read_draft_release(tag: str) -> DraftRelease:
+    result = run(
+        "gh",
+        "release",
+        "view",
+        tag,
+        "--repo",
+        REPOSITORY,
+        "--json",
+        "databaseId,tagName,isDraft,url,assets",
+    )
+    if result.returncode:
+        refuse(f"could not read draft release {tag}: {result.stderr.strip()}")
+    try:
+        release = DraftRelease.model_validate_json(result.stdout)
+    except ValidationError as error:
+        refuse(f"draft release {tag} returned malformed data: {error}")
+    if release.tag_name != tag:
+        refuse(f"draft release has tag {release.tag_name}, expected {tag}")
+    if not release.is_draft:
+        refuse(f"release {release.url} is already published; expected a draft")
+    names = [asset.name for asset in release.assets]
+    missing = sorted(EXPECTED_RELEASE_ASSETS - set(names))
+    extra = sorted(set(names) - EXPECTED_RELEASE_ASSETS)
+    duplicates = sorted({name for name in names if names.count(name) > 1})
+    if missing or extra or duplicates:
+        refuse(
+            f"draft asset inventory mismatch: missing={missing or 'none'} "
+            f"extra={extra or 'none'} duplicates={duplicates or 'none'}"
+        )
+    return release
+
+
+def verify_draft_assets(tag: str, commit: str, directory: Path) -> DraftRelease:
+    if not directory.is_dir() or any(directory.iterdir()):
+        refuse("release asset download directory must be a fresh empty directory")
+    release = read_draft_release(tag)
+    result = run(
+        "gh",
+        "release",
+        "download",
+        tag,
+        "--repo",
+        REPOSITORY,
+        "--dir",
+        str(directory),
+    )
+    if result.returncode:
+        refuse(f"could not download draft assets for {tag}: {result.stderr.strip()}")
+    downloaded = list(directory.iterdir())
+    names = [path.name for path in downloaded]
+    missing = sorted(EXPECTED_RELEASE_ASSETS - set(names))
+    extra = sorted(set(names) - EXPECTED_RELEASE_ASSETS)
+    invalid = sorted(path.name for path in downloaded if path.is_symlink() or not path.is_file())
+    if missing or extra or invalid:
+        refuse(
+            f"downloaded asset inventory mismatch: missing={missing or 'none'} "
+            f"extra={extra or 'none'} invalid={invalid or 'none'}"
+        )
+    env = os.environ.copy()
+    env["GH_REPO"] = REPOSITORY
+    result = run(
+        "mise",
+        "run",
+        "release:trust",
+        "--",
+        "assets",
+        "--directory",
+        str(directory),
+        "--bundle",
+        str(directory / trust.BUNDLE),
+        "--tag",
+        tag,
+        "--commit",
+        commit,
+        env=env,
+    )
+    if result.returncode:
+        refuse(f"release assets for {tag} failed trust verification: {result.stderr.strip()}")
+    verified_assets = [
+        asset.model_copy(update={"verified_digest": _sha256(directory / asset.name)})
+        for asset in release.assets
+    ]
+    return release.model_copy(update={"assets": verified_assets})
+
+
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with path.open("rb") as asset_file:
+            for block in iter(lambda: asset_file.read(1024 * 1024), b""):
+                digest.update(block)
+    except OSError as error:
+        refuse(f"could not hash verified release asset {path.name}: {error}")
+    return f"sha256:{digest.hexdigest()}"
+
+
+def read_remote_asset_digests(release_id: int) -> dict[str, str]:
+    result = run(
+        "gh",
+        "api",
+        f"repos/{REPOSITORY}/releases/{release_id}/assets",
+        "--paginate",
+        "--slurp",
+    )
+    if result.returncode:
+        refuse(f"could not read remote release asset digests: {result.stderr.strip()}")
+    try:
+        pages = TypeAdapter(list[list[RemoteReleaseAsset]]).validate_json(result.stdout)
+    except ValidationError as error:
+        refuse(f"remote release assets returned malformed data: {error}")
+    assets = [asset for page in pages for asset in page]
+    digests = {asset.name: asset.digest for asset in assets}
+    if len(digests) != len(assets) or any(
+        not re.fullmatch(r"sha256:[0-9a-f]{64}", digest) for digest in digests.values()
+    ):
+        refuse("remote release assets have duplicate names or missing SHA-256 digests")
+    return digests
+
+
+def notes_content(path: Path) -> str:
+    try:
+        notes = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        refuse(f"release notes file is no longer readable: {error}")
+    if not notes.strip():
+        refuse("release notes file is empty")
+    return notes
+
+
+def require_verified_draft_unchanged(tag: str, verified: DraftRelease) -> DraftRelease:
+    current = read_draft_release(tag)
+    if current.database_id != verified.database_id:
+        refuse("draft release changed while awaiting confirmation")
+    if {asset.name for asset in current.assets} != {asset.name for asset in verified.assets}:
+        refuse("draft asset inventory changed while awaiting confirmation")
+    digests = {asset.name: asset.verified_digest for asset in verified.assets}
+    if any(digest is None for digest in digests.values()):
+        refuse("verified asset digests are unavailable; refusing to publish")
+    if read_remote_asset_digests(current.database_id) != digests:
+        refuse("draft asset contents changed while awaiting confirmation")
+    return current
+
+
+def promote_verified_draft(
+    request: Request, workflow_run: WorkflowRun, release: DraftRelease
+) -> bool:
+    notes = notes_content(request.notes_file)
+    print(f"Release tag: {request.tag}")
+    print(f"Source commit: {request.commit}")
+    print(f"Verified workflow: {workflow_run.url}")
+    print(f"Draft release: {release.url}")
+    print("Verified assets:")
+    for name in sorted(EXPECTED_RELEASE_ASSETS):
+        print(f"  {name}")
+    print("Release notes:")
+    print(notes, end="" if notes.endswith("\n") else "\n")
+    if not sys.stdin.isatty():
+        refuse("interactive terminal required to publish the verified draft")
+    try:
+        answer = input("Publish this verified release? [y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().casefold() not in {"y", "yes"}:
+        print("publication cancelled; the draft remains unchanged")
+        return False
+    require_verified_draft_unchanged(request.tag, release)
+    if notes_content(request.notes_file) != notes:
+        refuse("release notes changed while awaiting confirmation")
+    result = run(
+        "gh",
+        "release",
+        "edit",
+        request.tag,
+        "--repo",
+        REPOSITORY,
+        "--draft=false",
+        "--notes-file",
+        str(request.notes_file),
+    )
+    if result.returncode:
+        refuse(
+            f"could not confirm publication of {request.tag}; inspect GitHub before retrying: "
+            f"{result.stderr.strip()}"
+        )
+    print(f"published verified release {request.tag}")
+    return True
+
+
+def execute(request: Request) -> WorkflowRun:
+    smoke = run("mise", "run", "release:smoke")
+    if smoke.returncode:
+        refuse(f"release smoke failed; no tag was created: {smoke.stderr.strip()}")
+    require_source(request)
+    key = public_key(request.key_item)
+    create_tag(request, key)
+    push_tag(request)
+    return wait_for_release_run(request.tag, request.commit)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Create and publish a verified signed release")
+    parser.add_argument("--tag", required=True)
+    parser.add_argument("--notes-file", type=Path, required=True)
+    parser.add_argument("--verified-email", required=True)
+    parser.add_argument("--key-item", required=True)
+    args = parser.parse_args(argv)
+    try:
+        request = preflight(args.tag, args.notes_file, args.verified_email, args.key_item)
+        print(f"release preflight passed for {request.tag} at {request.commit}")
+        workflow_run = execute(request)
+        with TemporaryDirectory(prefix="release-publish-") as temporary:
+            release = verify_draft_assets(request.tag, request.commit, Path(temporary))
+            print(f"pushed signed tag {request.tag} at {request.commit}")
+            print(f"verified release workflow {workflow_run.url}")
+            print(f"verified draft release {release.url} with {len(release.assets)} assets")
+            promote_verified_draft(request, workflow_run, release)
+    except (ReleasePublishError, ValidationError) as error:
+        print(f"release publish refused: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
