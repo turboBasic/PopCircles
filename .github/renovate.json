@@ -21,7 +21,7 @@
     {
       "description": "Only Mise tools used by required CI are eligible for unattended updates; agent and data-fetch tools stay under review.",
       "matchManagers": ["mise"],
-      "matchDepNames": ["uv", "prek", "jactionlint", "shellcheck", "taplo", "node", "npm:markdownlint-cli2", "npm:cspell-cli"],
+      "matchDepNames": ["uv", "prek", "jactionlint", "shellcheck", "taplo", "node", "npm:markdownlint-cli2", "npm:cspell"],
       "matchUpdateTypes": ["minor", "patch"],
       "automerge": true,
       "groupName": null
