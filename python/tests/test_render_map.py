@@ -15,7 +15,7 @@ from matplotlib import pyplot as plt
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.colors import to_rgb
 from PIL import Image
-from shapely.geometry import LineString, MultiPolygon, Point, box
+from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Point, box
 from shapely.geometry.base import BaseGeometry
 from typer.testing import CliRunner
 
@@ -66,6 +66,7 @@ from population_circles.presentation.maps.frame import (
     Frame,
     country_frame as build_country_frame,
     frame as world_frame,
+    project,
 )
 from population_circles.presentation.maps.presentation_config import (
     _PRESENTATION_CONFIG as PRESENTATION_CONFIG,
@@ -836,6 +837,19 @@ def test_world_map_skips_empty_projected_context_lines() -> None:
         map_layers=layers,
     )
     plt.close(figure)
+
+
+def test_project_returns_neutral_geometry_when_clipping_removes_everything() -> None:
+    view = build_country_frame(
+        cap(GeographicCoordinate(lat=51, lon=10), 200, 6371),
+        box(8, 49, 12, 53),
+        CountryFrameSettings(projection=ORTHOGRAPHIC),
+    )
+
+    projected = project(view, LineString([(-120, 0), (-119, 1)]))
+
+    assert isinstance(projected, GeometryCollection)
+    assert projected.is_empty
 
 
 def test_render_file_uses_registered_coastline_and_credits_world_figures_once(

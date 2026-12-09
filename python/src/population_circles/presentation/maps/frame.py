@@ -13,7 +13,7 @@ from shapely import (
     transform,
 )
 from shapely.affinity import translate
-from shapely.geometry import MultiLineString, Point, box
+from shapely.geometry import GeometryCollection, MultiLineString, Point, box
 from shapely.geometry.base import BaseGeometry
 from shapely.ops import unary_union
 
@@ -332,8 +332,11 @@ def frame(projection: str, built: Cap) -> Frame:
 
 
 def project(view: Frame, geometry: BaseGeometry) -> BaseGeometry:
+    clipped = geometry.intersection(view.geographic_footprint)
+    if clipped.is_empty:
+        return GeometryCollection()
     return _transform(
-        geometry.intersection(view.geographic_footprint),
+        clipped,
         view.to_frame.transform,
         include_z=None,
         interleaved=False,
