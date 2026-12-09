@@ -333,7 +333,7 @@ def frame(projection: str, built: Cap) -> Frame:
 
 def project(view: Frame, geometry: BaseGeometry) -> BaseGeometry:
     return _transform(
-        geometry.intersection(view.visible),
+        geometry.intersection(view.geographic_footprint),
         view.to_frame.transform,
         include_z=None,
         interleaved=False,
