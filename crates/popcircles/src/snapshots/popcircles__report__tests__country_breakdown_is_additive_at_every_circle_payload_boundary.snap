@@ -83,7 +83,7 @@ expression: reports
     },
     "schema_version": 2,
     "tool": "popcircles",
-    "tool_version": "0.4.0"
+    "tool_version": "0.4.1"
   },
   "empty": {
     "document": "circle",
@@ -139,7 +139,7 @@ expression: reports
     },
     "schema_version": 2,
     "tool": "popcircles",
-    "tool_version": "0.4.0"
+    "tool_version": "0.4.1"
   },
   "legacy_circle": {
     "document": "circle",
@@ -165,7 +165,7 @@ expression: reports
     },
     "schema_version": 2,
     "tool": "popcircles",
-    "tool_version": "0.4.0"
+    "tool_version": "0.4.1"
   },
   "most_populous": {
     "document": "most-populous",
@@ -251,7 +251,7 @@ expression: reports
     },
     "schema_version": 2,
     "tool": "popcircles",
-    "tool_version": "0.4.0"
+    "tool_version": "0.4.1"
   },
   "smallest": {
     "document": "smallest",
@@ -357,7 +357,7 @@ expression: reports
     },
     "schema_version": 2,
     "tool": "popcircles",
-    "tool_version": "0.4.0"
+    "tool_version": "0.4.1"
   },
   "smallest_circle": {
     "document": "smallest-circle",
@@ -457,7 +457,7 @@ expression: reports
     },
     "schema_version": 2,
     "tool": "popcircles",
-    "tool_version": "0.4.0"
+    "tool_version": "0.4.1"
   },
   "sweep": {
     "document": "sweep",
@@ -570,6 +570,6 @@ expression: reports
     },
     "schema_version": 2,
     "tool": "popcircles",
-    "tool_version": "0.4.0"
+    "tool_version": "0.4.1"
   }
 }

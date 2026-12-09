@@ -6,7 +6,7 @@ expression: "Envelope::new(CountrySmallestDocument::new(fixture_country_selectio
   "schema_version": 2,
   "document": "country-smallest",
   "tool": "popcircles",
-  "tool_version": "0.4.0",
+  "tool_version": "0.4.1",
   "earth_model": {
     "model": "sphere",
     "radius_km": 6371.0088
