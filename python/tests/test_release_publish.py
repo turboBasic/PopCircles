@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Never
 
@@ -28,6 +29,13 @@ def fake_socket(_: Path) -> bool:
 
 def ignore_release(*_args: str) -> None:
     return None
+
+
+def stage_returns(commit: str) -> Callable[[str], str]:
+    def clean_main(_stage: str) -> str:
+        return commit
+
+    return clean_main
 
 
 def ignore_tag(*_args: str) -> None:
@@ -340,7 +348,12 @@ def test_smoke_precedes_signed_tag_and_only_that_tag_is_pushed(
     events: list[str] = []
     calls: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
     monkeypatch.setattr(Path, "is_socket", fake_socket)
-    monkeypatch.setattr(rp, "require_clean_main", lambda _stage: events.append("source") or COMMIT)
+
+    def clean_main_recorded(_stage: str) -> str:
+        events.append("source")
+        return COMMIT
+
+    monkeypatch.setattr(rp, "require_clean_main", clean_main_recorded)
 
     def no_tag(_tag: str, _stage: str) -> None:
         events.append("tag absence")
@@ -470,7 +483,7 @@ def test_main_change_after_smoke_prevents_key_lookup(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     calls: list[tuple[str, ...]] = []
-    monkeypatch.setattr(rp, "require_clean_main", lambda _stage: "b" * 40)
+    monkeypatch.setattr(rp, "require_clean_main", stage_returns("b" * 40))
 
     def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(arguments)
@@ -490,7 +503,7 @@ def test_missing_or_invalid_public_key_prevents_tag_creation(
 ) -> None:
     calls: list[tuple[str, ...]] = []
     monkeypatch.setattr(Path, "is_socket", fake_socket)
-    monkeypatch.setattr(rp, "require_clean_main", lambda _stage: COMMIT)
+    monkeypatch.setattr(rp, "require_clean_main", stage_returns(COMMIT))
     monkeypatch.setattr(rp, "require_no_tag", ignore_tag)
     monkeypatch.setattr(rt, "require_absent", ignore_release)
 
@@ -515,7 +528,7 @@ def test_failed_tag_push_is_reported_without_cleanup_or_retry(
     events: list[str] = []
     public = f"ssh-ed25519 {KEY_DATA}"
     monkeypatch.setattr(Path, "is_socket", fake_socket)
-    monkeypatch.setattr(rp, "require_clean_main", lambda _stage: COMMIT)
+    monkeypatch.setattr(rp, "require_clean_main", stage_returns(COMMIT))
     monkeypatch.setattr(rp, "require_no_tag", ignore_tag)
     monkeypatch.setattr(rt, "require_absent", ignore_release)
 
