@@ -2,7 +2,6 @@ import base64
 import hashlib
 import io
 import json
-import re
 import shutil
 import subprocess
 import sys
@@ -38,15 +37,6 @@ def fail_unexpected(arguments: tuple[str, ...]) -> Never:
     raise AssertionError(arguments)
 
 
-def release_target_name() -> str:
-    path = Path(__file__).resolve().parents[2] / ".github/workflows/build-binaries.yml"
-    text = path.read_text(encoding="utf-8")
-    pattern = r"^    name: (Release target \(\$\{\{ matrix\.triple \}\}\))$"
-    match = re.search(pattern, text, re.MULTILINE)
-    assert match is not None
-    return match.group(1).replace("${{ matrix.triple }}", "{triple}")
-
-
 def required_workflow_jobs() -> list[dict[str, str]]:
     jobs = [
         {"name": name, "status": "completed", "conclusion": "success", "url": RUN_URL}
@@ -54,7 +44,7 @@ def required_workflow_jobs() -> list[dict[str, str]]:
     ]
     jobs.extend(
         {
-            "name": f"build / {release_target_name().format(triple=triple)}",
+            "name": f"build / Release target ({triple})",
             "status": "completed",
             "conclusion": "success",
             "url": RUN_URL,

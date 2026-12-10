@@ -29,6 +29,7 @@ def test_complete_archives_use_the_documented_native_build_floors() -> None:
     build = jobs["build"]
     assert "runner: macos-15\n            triple: aarch64-apple-darwin" in build
     assert "runner: ubuntu-24.04\n            triple: x86_64-unknown-linux-gnu" in build
+    assert "name: Release target (${{ matrix.triple }})" in build
     assert "needs:" not in build
     assert "actions/download-artifact" not in build
     ordered = [
