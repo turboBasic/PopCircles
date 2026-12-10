@@ -322,19 +322,12 @@ def required_jobs(jobs: list[WorkflowJob]) -> dict[str, list[WorkflowJob]]:
         for name in ("authorize", "gate", "attest", "publish")
     }
     for triple in trust.TRIPLES:
-        for label, prefix in (
-            ("private Python runtime", "private python runtime"),
-            ("native build", "build"),
-            ("archive assembly", "assemble"),
-        ):
-            key = f"{triple} {label}"
-            found[key] = [
-                job
-                for job in jobs
-                if job.name.casefold().startswith("build /")
-                and job.name.casefold().split("/", 1)[1].strip().startswith(prefix)
-                and triple in job.name
-            ]
+        key = f"{triple} release target"
+        found[key] = [
+            job
+            for job in jobs
+            if job.name.strip().casefold() == f"build / release target ({triple})"
+        ]
     return found
 
 

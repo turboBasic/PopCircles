@@ -23,14 +23,28 @@ def test_the_expected_artifacts_are_the_build_matrix() -> None:
 
 
 def test_complete_archives_use_the_documented_native_build_floors() -> None:
-    jobs = jobs_of(workflow("build-binaries.yml"))
-    assert "runner: macos-15\n            triple: aarch64-apple-darwin" in jobs["build"]
-    assert "runner: ubuntu-24.04\n            triple: x86_64-unknown-linux-gnu" in jobs["build"]
-    assert "needs: [package-python, build]" in jobs["assemble"]
-    assert "uv run --locked python -m repo_tools.release.artifacts" in jobs["assemble"]
-    assert "name: popcircles-final-${{ matrix.triple }}" in jobs["assemble"]
-    assert 'tar -xzf "build/release-artifacts/popcircles-$TRIPLE.tar.gz"' in jobs["assemble"]
-    assert "build/extracted-release/bin/popcircles --version" in jobs["assemble"]
+    text = workflow("build-binaries.yml")
+    jobs = jobs_of(text)
+    assert set(jobs) == {"build"}
+    build = jobs["build"]
+    assert "runner: macos-15\n            triple: aarch64-apple-darwin" in build
+    assert "runner: ubuntu-24.04\n            triple: x86_64-unknown-linux-gnu" in build
+    assert "needs:" not in build
+    assert "actions/download-artifact" not in build
+    ordered = [
+        "mise run build",
+        "mise run package:python",
+        "mise run --skip-deps smoke:python-runtime",
+        "uv run --locked python -m repo_tools.release.artifacts",
+        "name: popcircles-final-${{ matrix.triple }}",
+    ]
+    assert build.count("mise run build") == 1
+    positions = [build.index(step) for step in ordered]
+    assert positions == sorted(positions)
+    assert "cp build/target/release/popcircles " in build
+    assert 'tar -xzf "build/release-artifacts/popcircles-$TRIPLE.tar.gz"' in build
+    assert "build/extracted-release/bin/popcircles --version" in build
+    assert not re.search(r"^\s*if:|continue-on-error:|\|\| true", text, re.MULTILINE)
 
 
 def test_the_smoke_dispatches_the_workflow_this_script_watches() -> None:

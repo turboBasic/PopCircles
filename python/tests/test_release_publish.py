@@ -2,6 +2,7 @@ import base64
 import hashlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -37,28 +38,29 @@ def fail_unexpected(arguments: tuple[str, ...]) -> Never:
     raise AssertionError(arguments)
 
 
+def release_target_name() -> str:
+    path = Path(__file__).resolve().parents[2] / ".github/workflows/build-binaries.yml"
+    text = path.read_text(encoding="utf-8")
+    pattern = r"^    name: (Release target \(\$\{\{ matrix\.triple \}\}\))$"
+    match = re.search(pattern, text, re.MULTILINE)
+    assert match is not None
+    return match.group(1).replace("${{ matrix.triple }}", "{triple}")
+
+
 def required_workflow_jobs() -> list[dict[str, str]]:
     jobs = [
         {"name": name, "status": "completed", "conclusion": "success", "url": RUN_URL}
         for name in ("authorize", "gate", "attest", "publish")
     ]
-    for triple, runner in (
-        ("aarch64-apple-darwin", "macos-15"),
-        ("x86_64-unknown-linux-gnu", "ubuntu-24.04"),
-    ):
-        jobs.extend(
-            {
-                "name": name,
-                "status": "completed",
-                "conclusion": "success",
-                "url": RUN_URL,
-            }
-            for name in (
-                f"build / Private Python runtime ({triple})",
-                f"build / build ({runner}, {triple})",
-                f"build / assemble ({runner}, {triple})",
-            )
-        )
+    jobs.extend(
+        {
+            "name": f"build / {release_target_name().format(triple=triple)}",
+            "status": "completed",
+            "conclusion": "success",
+            "url": RUN_URL,
+        }
+        for triple in rt.TRIPLES
+    )
     return jobs
 
 
@@ -654,10 +656,17 @@ def test_failed_or_skipped_required_job_fails_even_if_run_conclusion_is_success(
         rp.wait_for_release_run("v0.4.0", COMMIT)
 
 
+@pytest.mark.parametrize(
+    ("missing", "named"),
+    [
+        ("publish", "publish"),
+        ("build / Release target (aarch64-apple-darwin)", "aarch64-apple-darwin release target"),
+    ],
+)
 def test_completed_run_missing_a_required_stage_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, missing: str, named: str
 ) -> None:
-    jobs = [job for job in required_workflow_jobs() if job["name"] != "publish"]
+    jobs = [job for job in required_workflow_jobs() if job["name"] != missing]
     payload = workflow_run_payload(status="completed", conclusion="success", jobs=jobs)
 
     def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -666,7 +675,7 @@ def test_completed_run_missing_a_required_stage_is_refused(
         return subprocess.CompletedProcess(arguments, 0, json.dumps(payload), "")
 
     monkeypatch.setattr(rp, "run", run)
-    with pytest.raises(rp.ReleasePublishError, match="publish"):
+    with pytest.raises(rp.ReleasePublishError, match=named):
         rp.wait_for_release_run("v0.4.0", COMMIT)
 
 
