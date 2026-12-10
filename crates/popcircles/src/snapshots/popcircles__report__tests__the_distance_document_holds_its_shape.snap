@@ -6,7 +6,7 @@ expression: "Envelope::new(DistanceReport::new(from, to, great_circle_km(from, t
   "schema_version": 2,
   "document": "distance",
   "tool": "popcircles",
-  "tool_version": "0.4.1",
+  "tool_version": "0.4.2",
   "earth_model": {
     "model": "sphere",
     "radius_km": 6371.0088

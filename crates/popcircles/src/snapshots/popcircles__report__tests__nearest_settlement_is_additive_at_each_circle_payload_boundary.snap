@@ -34,7 +34,7 @@ expression: "serde_json::json!({\n    \"circle\": serde_json::to_value(circle).u
     },
     "schema_version": 2,
     "tool": "popcircles",
-    "tool_version": "0.4.1"
+    "tool_version": "0.4.2"
   },
   "most_populous": {
     "document": "most-populous",
@@ -70,7 +70,7 @@ expression: "serde_json::json!({\n    \"circle\": serde_json::to_value(circle).u
     },
     "schema_version": 2,
     "tool": "popcircles",
-    "tool_version": "0.4.1"
+    "tool_version": "0.4.2"
   },
   "ocean": {
     "document": "circle",
@@ -96,7 +96,7 @@ expression: "serde_json::json!({\n    \"circle\": serde_json::to_value(circle).u
     },
     "schema_version": 2,
     "tool": "popcircles",
-    "tool_version": "0.4.1"
+    "tool_version": "0.4.2"
   },
   "smallest": {
     "document": "smallest",
@@ -152,7 +152,7 @@ expression: "serde_json::json!({\n    \"circle\": serde_json::to_value(circle).u
     },
     "schema_version": 2,
     "tool": "popcircles",
-    "tool_version": "0.4.1"
+    "tool_version": "0.4.2"
   },
   "sweep": {
     "document": "sweep",
@@ -215,6 +215,6 @@ expression: "serde_json::json!({\n    \"circle\": serde_json::to_value(circle).u
     },
     "schema_version": 2,
     "tool": "popcircles",
-    "tool_version": "0.4.1"
+    "tool_version": "0.4.2"
   }
 }
