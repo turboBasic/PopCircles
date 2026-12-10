@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Never
@@ -93,6 +94,11 @@ class DraftRelease(BaseModel):
     assets: list[ReleaseAsset]
 
 
+def phase(label: str) -> None:
+    # Before each external call, so a 1Password prompt can be attributed to it.
+    print(f"{datetime.now().astimezone():%H:%M:%S} {label}", flush=True)
+
+
 def refuse(message: str) -> Never:
     raise ReleasePublishError(message)
 
@@ -114,6 +120,7 @@ def checked(*arguments: str) -> str:
 
 
 def workspace_version() -> str:
+    phase("preflight workspace metadata")
     metadata = TypeAdapter(dict[str, object]).validate_json(
         checked("cargo", "metadata", "--format-version", "1", "--no-deps")
     )
@@ -128,7 +135,7 @@ def workspace_version() -> str:
     return versions[0]
 
 
-def require_clean_main() -> str:
+def require_clean_main(stage: str) -> str:
     branch = checked("git", "rev-parse", "--abbrev-ref", "HEAD")
     if branch != "main":
         refuse(f"release source must be checked out on main, found {branch}")
@@ -140,6 +147,7 @@ def require_clean_main() -> str:
     tracking = checked("git", "rev-parse", "origin/main")
     if commit != tracking:
         refuse(f"main HEAD {commit[:12]} does not match origin/main {tracking[:12]}")
+    phase(f"{stage} origin/main lookup")
     remote_sha, separator, remote_ref = checked(
         "git", "ls-remote", "origin", "refs/heads/main"
     ).partition("\t")
@@ -150,7 +158,8 @@ def require_clean_main() -> str:
     return commit
 
 
-def require_no_tag(tag: str) -> None:
+def require_no_tag(tag: str, stage: str) -> None:
+    phase(f"{stage} local and origin tag lookup")
     local = run("git", "show-ref", "--verify", "--quiet", f"refs/tags/{tag}")
     if local.returncode == 0:
         refuse(f"local tag {tag} already exists")
@@ -193,8 +202,9 @@ def preflight(tag: str, notes_file: Path, verified_email: str, key_item: str) ->
     version = workspace_version()
     if match.group("version") != version:
         refuse(f"tag {tag} does not match workspace version {version}")
-    commit = require_clean_main()
-    require_no_tag(tag)
+    commit = require_clean_main("preflight")
+    require_no_tag(tag, "preflight")
+    phase("preflight GitHub release lookup")
     try:
         trust.require_absent(REPOSITORY, tag)
     except (trust.TrustError, ValidationError, OSError) as error:
@@ -203,6 +213,7 @@ def preflight(tag: str, notes_file: Path, verified_email: str, key_item: str) ->
 
 
 def public_key(item: str) -> str:
+    phase("public-key read")
     result = run("op", "item", "get", item, "--fields", "label=public key")
     if result.returncode:
         refuse(f"1Password could not read the public key field: {result.stderr.strip()}")
@@ -217,10 +228,11 @@ def public_key(item: str) -> str:
 
 
 def require_source(request: Request) -> None:
-    commit = require_clean_main()
+    commit = require_clean_main("source re-check")
     if commit != request.commit:
         refuse(f"main moved during release smoke: expected {request.commit}, found {commit}")
-    require_no_tag(request.tag)
+    require_no_tag(request.tag, "source re-check")
+    phase("source re-check GitHub release lookup")
     try:
         trust.require_absent(REPOSITORY, request.tag)
     except (trust.TrustError, ValidationError, OSError) as error:
@@ -233,6 +245,7 @@ def create_tag(request: Request, key: str) -> None:
     env = os.environ.copy()
     env["SSH_AUTH_SOCK"] = str(request.signing_agent)
     env["GIT_COMMITTER_EMAIL"] = request.verified_email
+    phase("tag signing")
     result = run(
         "git",
         "-c",
@@ -258,6 +271,7 @@ def create_tag(request: Request, key: str) -> None:
 
 
 def push_tag(request: Request) -> None:
+    phase("tag push")
     result = run("git", "push", "origin", f"refs/tags/{request.tag}")
     warning_lines = [line for line in result.stderr.splitlines() if "bypass" in line.lower()]
     for line in warning_lines:
@@ -597,6 +611,7 @@ def promote_verified_draft(
 
 
 def execute(request: Request) -> WorkflowRun:
+    phase("release smoke")
     smoke = run("mise", "run", "release:smoke")
     if smoke.returncode:
         refuse(f"release smoke failed; no tag was created: {smoke.stderr.strip()}")
@@ -604,6 +619,7 @@ def execute(request: Request) -> WorkflowRun:
     key = public_key(request.key_item)
     create_tag(request, key)
     push_tag(request)
+    phase("waiting for release workflow")
     return wait_for_release_run(request.tag, request.commit)
 
 

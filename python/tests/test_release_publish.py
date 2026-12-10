@@ -183,6 +183,26 @@ def test_valid_preflight_only_performs_read_only_lookups(
     assert not any(command[:2] == ("gh", "release") for command in calls)
 
 
+def stamped_phases(output: str) -> list[str]:
+    return [
+        line.split(" ", 1)[1] for line in output.splitlines() if re.match(r"\d\d:\d\d:\d\d ", line)
+    ]
+
+
+def test_preflight_stamps_each_external_phase_in_order(
+    preflight_state: tuple[list[tuple[str, ...]], Path],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _calls, notes = preflight_state
+    rp.preflight("v0.4.0", notes, "maintainer@example.test", "PopCircles Release SSH Key")
+    assert stamped_phases(capsys.readouterr().out) == [
+        "preflight workspace metadata",
+        "preflight origin/main lookup",
+        "preflight local and origin tag lookup",
+        "preflight GitHub release lookup",
+    ]
+
+
 @pytest.mark.parametrize("tag", ["0.4.0", "v00.4.0", "v0.4", "v0.4.0-rc.1"])
 def test_invalid_tag_is_refused_before_external_calls(
     preflight_state: tuple[list[tuple[str, ...]], Path], tag: str
@@ -320,9 +340,9 @@ def test_smoke_precedes_signed_tag_and_only_that_tag_is_pushed(
     events: list[str] = []
     calls: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
     monkeypatch.setattr(Path, "is_socket", fake_socket)
-    monkeypatch.setattr(rp, "require_clean_main", lambda: events.append("source") or COMMIT)
+    monkeypatch.setattr(rp, "require_clean_main", lambda _stage: events.append("source") or COMMIT)
 
-    def no_tag(_tag: str) -> None:
+    def no_tag(_tag: str, _stage: str) -> None:
         events.append("tag absence")
 
     def no_release(_repo: str, _tag: str) -> None:
@@ -416,6 +436,14 @@ def test_smoke_precedes_signed_tag_and_only_that_tag_is_pushed(
         ("git", "push", "origin", "refs/tags/v0.4.0")
     ]
     output = capsys.readouterr()
+    assert stamped_phases(output.out) == [
+        "release smoke",
+        "source re-check GitHub release lookup",
+        "public-key read",
+        "tag signing",
+        "tag push",
+        "waiting for release workflow",
+    ]
     assert private not in output.out + output.err
 
 
@@ -442,7 +470,7 @@ def test_main_change_after_smoke_prevents_key_lookup(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     calls: list[tuple[str, ...]] = []
-    monkeypatch.setattr(rp, "require_clean_main", lambda: "b" * 40)
+    monkeypatch.setattr(rp, "require_clean_main", lambda _stage: "b" * 40)
 
     def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         calls.append(arguments)
@@ -462,7 +490,7 @@ def test_missing_or_invalid_public_key_prevents_tag_creation(
 ) -> None:
     calls: list[tuple[str, ...]] = []
     monkeypatch.setattr(Path, "is_socket", fake_socket)
-    monkeypatch.setattr(rp, "require_clean_main", lambda: COMMIT)
+    monkeypatch.setattr(rp, "require_clean_main", lambda _stage: COMMIT)
     monkeypatch.setattr(rp, "require_no_tag", ignore_tag)
     monkeypatch.setattr(rt, "require_absent", ignore_release)
 
@@ -487,7 +515,7 @@ def test_failed_tag_push_is_reported_without_cleanup_or_retry(
     events: list[str] = []
     public = f"ssh-ed25519 {KEY_DATA}"
     monkeypatch.setattr(Path, "is_socket", fake_socket)
-    monkeypatch.setattr(rp, "require_clean_main", lambda: COMMIT)
+    monkeypatch.setattr(rp, "require_clean_main", lambda _stage: COMMIT)
     monkeypatch.setattr(rp, "require_no_tag", ignore_tag)
     monkeypatch.setattr(rt, "require_absent", ignore_release)
 
