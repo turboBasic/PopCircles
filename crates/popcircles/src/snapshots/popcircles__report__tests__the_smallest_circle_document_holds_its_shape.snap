@@ -6,7 +6,7 @@ expression: "Envelope::new(SmallestDocument::new(LedgerReport::new(ledger_path()
   "schema_version": 2,
   "document": "smallest",
   "tool": "popcircles",
-  "tool_version": "0.4.1",
+  "tool_version": "0.4.2",
   "earth_model": {
     "model": "sphere",
     "radius_km": 6371.0088
