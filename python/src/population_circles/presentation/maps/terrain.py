@@ -62,9 +62,11 @@ def _paint(
         dy=(ymax - ymin) / elevation.shape[0],
         fraction=1.0,
     )
-    rgba[valid, :3] = np.rint(
-        rgba[valid, :3].astype(np.float32) * (1 - _HILLSHADE_ALPHA)
-        + shade[valid, None] * 255 * _HILLSHADE_ALPHA
+    # Scale brightness, not hue: flat ground keeps its palette colour, slopes lighten or darken.
+    flat = np.sin(np.radians(_HILLSHADE_ALTITUDE))
+    brightness = (1 - _HILLSHADE_ALPHA) + _HILLSHADE_ALPHA * shade[valid] / flat
+    rgba[valid, :3] = np.clip(
+        np.rint(rgba[valid, :3].astype(np.float32) * brightness[:, None]), 0, 255
     ).astype(np.uint8)
     return rgba
 
