@@ -19,14 +19,16 @@
   );
 </script>
 
-<figure class="map-card" style:width={`${widthRatio * 100}%`}>
-  <MapImage
-    src={figure.map}
-    alt={figure.alt}
-    aspectRatio={figure.aspect_ratio}
-    {entryAnchor}
-    {loading}
-  />
+<figure class="map-card">
+  <div class="map-image" style:width={`${widthRatio * 100}%`}>
+    <MapImage
+      src={figure.map}
+      alt={figure.alt}
+      aspectRatio={figure.aspect_ratio}
+      {entryAnchor}
+      {loading}
+    />
+  </div>
   <figcaption>
     <MapCaption caption={figure.caption} document={figure.document} {countryAnchor} {onCopy} />
   </figcaption>
@@ -35,12 +37,16 @@
 <style>
   .map-card {
     justify-self: center;
+    width: 100%;
     min-width: 0;
     margin: 0;
     overflow: hidden;
     background: var(--surface-2);
     border: 1px solid var(--line);
     border-radius: 0.8rem;
+  }
+  .map-image {
+    margin-inline: auto;
   }
   figcaption {
     padding: 0;

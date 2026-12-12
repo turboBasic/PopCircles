@@ -1251,6 +1251,17 @@ test('[map-presentation] World and Country results share the same card presentat
   expect(styles[0].borderStyle).toBe('solid');
   expect(styles[1]).toEqual(styles[0]);
   expect(styles[2]).toEqual(styles[0]);
+
+  const portraitFigure = page.locator('#country-42 .map-card');
+  const widths = await portraitFigure.evaluate((figure) => ({
+    card: figure.getBoundingClientRect().width,
+    container: figure.parentElement.getBoundingClientRect().width,
+    image: figure.querySelector('.map-image').getBoundingClientRect().width,
+    footer: figure.querySelector('.map-footer').getBoundingClientRect().width,
+  }));
+  expect(widths.card).toBeCloseTo(widths.container, 1);
+  expect(widths.footer).toBeCloseTo(widths.card - 2, 1);
+  expect(widths.image).toBeLessThan(widths.card);
 });
 
 // --- Keyboard and accessibility ---
@@ -1613,10 +1624,10 @@ test('[viewport-and-scrolling] [map-presentation] [themes] responsive layout, ma
     )
     .toBe(0.5);
   const portraitWidthRatio = await page
-    .locator('#country-42 .map-card')
+    .locator('#country-42 .map-image')
     .evaluate(
-      (card) =>
-        card.getBoundingClientRect().width / card.parentElement.getBoundingClientRect().width,
+      (image) =>
+        image.getBoundingClientRect().width / image.parentElement.getBoundingClientRect().width,
     );
   expect(portraitWidthRatio).toBeCloseTo(Math.sqrt(0.5 / (11 / 6)), 2);
   await expect(page).toHaveScreenshot('gallery-desktop-dark.png');
