@@ -1030,6 +1030,37 @@ def test_release_run_is_polled_by_id_until_all_required_jobs_succeed(
     assert view_ids == [str(RUN_ID), str(RUN_ID)]
 
 
+def test_running_required_job_with_empty_conclusion_is_not_a_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    listed = json.dumps([listed_run_payload()])
+    running = [
+        {**job, "status": "in_progress", "conclusion": ""} if job["name"] == "gate" else job
+        for job in required_workflow_jobs()
+    ]
+    views = [
+        workflow_run_payload(status="in_progress", conclusion="", jobs=running),
+        workflow_run_payload(
+            status="completed", conclusion="success", jobs=required_workflow_jobs()
+        ),
+    ]
+
+    def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(time, "sleep", no_sleep)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if arguments[:3] == ("gh", "run", "list"):
+            return subprocess.CompletedProcess(arguments, 0, listed, "")
+        if arguments[:3] == ("gh", "run", "view"):
+            return subprocess.CompletedProcess(arguments, 0, json.dumps(views.pop(0)), "")
+        fail_unexpected(arguments)
+
+    monkeypatch.setattr(rp, "run", run)
+    assert rp.wait_for_release_run("v0.4.0", COMMIT).database_id == RUN_ID
+
+
 @pytest.mark.parametrize(
     ("tag", "sha", "message"),
     [
