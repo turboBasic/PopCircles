@@ -1044,7 +1044,11 @@ def test_running_required_job_with_empty_conclusion_is_not_a_failure(
             status="completed", conclusion="success", jobs=required_workflow_jobs()
         ),
     ]
-    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+
+    def no_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr(time, "sleep", no_sleep)
 
     def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         if arguments[:3] == ("gh", "run", "list"):
