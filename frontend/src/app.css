@@ -36,6 +36,7 @@
   --surface: #121a2b;
   --surface-2: #19243a;
   --surface-quiet: #101827;
+  --figure-bg: var(--surface-2);
   --background: var(--bg);
   --foreground: var(--text);
   --card: var(--surface);
@@ -69,6 +70,7 @@
   --surface: #fff;
   --surface-2: #e9eef5;
   --surface-quiet: #f5f7fb;
+  --figure-bg: var(--surface);
   --background: var(--bg);
   --foreground: var(--text);
   --card: var(--surface);
