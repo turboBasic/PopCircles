@@ -103,7 +103,7 @@ run = "uv run visualizer circle"
 [tasks.gallery]
 description = "Generate the 50% country sweep and render result documents to a gallery"
 depends = ["deps"]
-run = "uv run visualizer gallery"
+run = "uv run visualizer gallery --input results --output build/gallery"
 
 [tasks."gallery:frontend"]
 description = "Build the frontend and update the existing local gallery"
