@@ -32,6 +32,8 @@
 ### Map presentation
 
 - Maps preserve their aspect ratios without layout shifts as images load.
+- Map cards fill their grid columns; aspect-ratio sizing applies to the map image, keeping captions
+  and footers full width.
 - The territory-coverage percentage explains that it measures land area, separately from population share.
 
 Verification gap: existing assertions do not measure surrounding content before and after delayed
