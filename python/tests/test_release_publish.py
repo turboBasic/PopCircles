@@ -89,8 +89,8 @@ def workflow_run_payload(
     }
 
 
-def recorded_smoke_payload(run_id: int, **overrides: object) -> dict[str, object]:
-    values: dict[str, object] = {
+def recorded_smoke_payload(run_id: int, **overrides: str | None) -> dict[str, object]:
+    values: dict[str, str | None] = {
         "status": "completed",
         "conclusion": "success",
         "sha": COMMIT,
@@ -122,7 +122,7 @@ def recorded_smoke_jobs(
     missing: str | None = None,
     duplicate: str | None = None,
 ) -> list[dict[str, str]]:
-    jobs = []
+    jobs: list[dict[str, str]] = []
     for triple in rt.TRIPLES:
         name = f"build / {release_target_name().format(triple=triple)}"
         if triple == missing:
@@ -189,21 +189,39 @@ def test_recorded_smoke_chooses_newest_qualifying_run(
 
 
 @pytest.mark.parametrize(
-    "candidate",
+    ("field", "value"),
     [
-        {"repository": "someone/else"},
-        {"path": ".github/workflows/other.yml"},
-        {"event": "push"},
-        {"branch": "topic"},
-        {"sha": "b" * 40},
-        {"status": "in_progress", "conclusion": None},
-        {"status": "completed", "conclusion": "failure"},
+        ("repository", "someone/else"),
+        ("path", ".github/workflows/other.yml"),
+        ("event", "push"),
+        ("branch", "topic"),
+        ("sha", "b" * 40),
+        ("status", "in_progress"),
+        ("conclusion", "failure"),
     ],
 )
 def test_recorded_smoke_skips_wrong_identity_or_unsuccessful_run(
-    monkeypatch: pytest.MonkeyPatch, candidate: dict[str, object]
+    monkeypatch: pytest.MonkeyPatch, field: str, value: str
 ) -> None:
-    payload = recorded_smoke_payload(501, **candidate)
+    repository = "someone/else" if field == "repository" else rp.REPOSITORY
+    path = (
+        ".github/workflows/other.yml" if field == "path" else ".github/workflows/release-smoke.yml"
+    )
+    event = "push" if field == "event" else "workflow_dispatch"
+    branch = "topic" if field == "branch" else "main"
+    sha = "b" * 40 if field == "sha" else COMMIT
+    status = value if field == "status" else "completed"
+    conclusion = value if field == "conclusion" else "success"
+    payload = recorded_smoke_payload(
+        501,
+        repository=repository,
+        path=path,
+        event=event,
+        branch=branch,
+        sha=sha,
+        status=status,
+        conclusion=None if status != "completed" else conclusion,
+    )
 
     def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(
@@ -634,49 +652,9 @@ def fail_smoke(message: str) -> Never:
     raise rp.ReleasePublishError(message)
 
 
-def test_recorded_smoke_precedes_source_check_and_signed_tag(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    public = f"ssh-ed25519 {KEY_DATA} test"
-    private = "-----BEGIN OPENSSH PRIVATE KEY-----"
-    events: list[str] = []
-    calls: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
-    monkeypatch.setattr(Path, "is_socket", fake_socket)
-
-    def clean_main_recorded(_stage: str) -> str:
-        events.append("source")
-        return COMMIT
-
-    monkeypatch.setattr(rp, "require_clean_main", clean_main_recorded)
-
-    def no_tag(_tag: str, _stage: str) -> None:
-        events.append("tag absence")
-
-    def no_release(_repo: str, _tag: str) -> None:
-        events.append("release absence")
-
-    monkeypatch.setattr(rp, "require_no_tag", no_tag)
-    monkeypatch.setattr(rt, "require_absent", no_release)
-
-    def smoke_run(commit: str) -> rp.RecordedSmokeRun:
-        assert commit == COMMIT
-        events.append("smoke verified")
-        return rp.RecordedSmokeRun.model_validate(recorded_smoke_payload(501))
-
-    monkeypatch.setattr(rp, "recorded_smoke_run", smoke_run)
-    monkeypatch.setattr(
-        rp,
-        "wait_for_release_run",
-        lambda _tag, _commit: rp.WorkflowRun.model_validate(
-            workflow_run_payload(
-                status="completed", conclusion="success", jobs=required_workflow_jobs()
-            )
-        ),
-    )
+def signed_tag_command(public: str) -> tuple[str, ...]:
     signed_key = " ".join(public.split(" ", 2)[:2])
-    signing_command = (
+    return (
         "git",
         "-c",
         "gpg.format=ssh",
@@ -691,6 +669,54 @@ def test_recorded_smoke_precedes_source_check_and_signed_tag(
         "v0.4.0",
         COMMIT,
     )
+
+
+def record_release_checks(events: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    def clean_main(_stage: str) -> str:
+        events.append("source")
+        return COMMIT
+
+    def no_tag(_tag: str, _stage: str) -> None:
+        events.append("tag absence")
+
+    def no_release(_repo: str, _tag: str) -> None:
+        events.append("release absence")
+
+    monkeypatch.setattr(rp, "require_clean_main", clean_main)
+    monkeypatch.setattr(rp, "require_no_tag", no_tag)
+    monkeypatch.setattr(rt, "require_absent", no_release)
+
+
+def successful_release_run(_tag: str, _commit: str) -> rp.WorkflowRun:
+    return rp.WorkflowRun.model_validate(
+        workflow_run_payload(
+            status="completed", conclusion="success", jobs=required_workflow_jobs()
+        )
+    )
+
+
+def test_recorded_smoke_precedes_source_check_and_signed_tag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    public = f"ssh-ed25519 {KEY_DATA} test"
+    private = "-----BEGIN OPENSSH PRIVATE KEY-----"
+    events: list[str] = []
+    calls: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
+    monkeypatch.setattr(Path, "is_socket", fake_socket)
+
+    record_release_checks(events, monkeypatch)
+
+    def smoke_run(commit: str) -> rp.RecordedSmokeRun:
+        assert commit == COMMIT
+        events.append("smoke verified")
+        return rp.RecordedSmokeRun.model_validate(recorded_smoke_payload(501))
+
+    monkeypatch.setattr(rp, "recorded_smoke_run", smoke_run)
+
+    monkeypatch.setattr(rp, "wait_for_release_run", successful_release_run)
+    signing_command = signed_tag_command(public)
     responses: dict[tuple[str, ...], subprocess.CompletedProcess[str]] = {
         (
             "op",
@@ -762,12 +788,20 @@ def test_no_recorded_smoke_prevents_key_lookup_signing_and_push(
 ) -> None:
     calls: list[tuple[str, ...]] = []
 
+    def no_recorded_smoke(_commit: str) -> rp.RecordedSmokeRun:
+        return fail_smoke("no successful recorded smoke")
+
     monkeypatch.setattr(
         rp,
         "recorded_smoke_run",
-        lambda _commit: fail_smoke("no successful recorded smoke"),
+        no_recorded_smoke,
     )
-    monkeypatch.setattr(rp, "run", lambda *arguments, **_kwargs: calls.append(arguments))
+
+    def unexpected_run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        fail_unexpected(arguments)
+
+    monkeypatch.setattr(rp, "run", unexpected_run)
     with pytest.raises(rp.ReleasePublishError, match="no successful recorded smoke"):
         rp.execute(signed_request(tmp_path))
     assert not any(arguments[:3] == ("op", "item", "get") for arguments in calls)
@@ -781,12 +815,20 @@ def test_main_change_after_recorded_smoke_prevents_key_lookup(
     calls: list[tuple[str, ...]] = []
     monkeypatch.setattr(rp, "require_clean_main", stage_returns("b" * 40))
 
+    def recorded_smoke(_commit: str) -> rp.RecordedSmokeRun:
+        return rp.RecordedSmokeRun.model_validate(recorded_smoke_payload(501))
+
     monkeypatch.setattr(
         rp,
         "recorded_smoke_run",
-        lambda _commit: rp.RecordedSmokeRun.model_validate(recorded_smoke_payload(501)),
+        recorded_smoke,
     )
-    monkeypatch.setattr(rp, "run", lambda *arguments, **_kwargs: calls.append(arguments))
+
+    def unexpected_run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(arguments)
+        fail_unexpected(arguments)
+
+    monkeypatch.setattr(rp, "run", unexpected_run)
     with pytest.raises(rp.ReleasePublishError, match="main moved during release smoke"):
         rp.execute(signed_request(tmp_path))
     assert not calls
@@ -801,10 +843,14 @@ def test_missing_or_invalid_public_key_prevents_tag_creation(
     monkeypatch.setattr(rp, "require_clean_main", stage_returns(COMMIT))
     monkeypatch.setattr(rp, "require_no_tag", ignore_tag)
     monkeypatch.setattr(rt, "require_absent", ignore_release)
+
+    def recorded_smoke(_commit: str) -> rp.RecordedSmokeRun:
+        return rp.RecordedSmokeRun.model_validate(recorded_smoke_payload(501))
+
     monkeypatch.setattr(
         rp,
         "recorded_smoke_run",
-        lambda _commit: rp.RecordedSmokeRun.model_validate(recorded_smoke_payload(501)),
+        recorded_smoke,
     )
 
     def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -829,10 +875,14 @@ def test_failed_tag_push_is_reported_without_cleanup_or_retry(
     monkeypatch.setattr(rp, "require_clean_main", stage_returns(COMMIT))
     monkeypatch.setattr(rp, "require_no_tag", ignore_tag)
     monkeypatch.setattr(rt, "require_absent", ignore_release)
+
+    def recorded_smoke(_commit: str) -> rp.RecordedSmokeRun:
+        return rp.RecordedSmokeRun.model_validate(recorded_smoke_payload(501))
+
     monkeypatch.setattr(
         rp,
         "recorded_smoke_run",
-        lambda _commit: rp.RecordedSmokeRun.model_validate(recorded_smoke_payload(501)),
+        recorded_smoke,
     )
 
     def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
