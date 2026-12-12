@@ -15,12 +15,15 @@ import pytest
 
 import repo_tools.release.publish as rp
 import repo_tools.release.trust as rt
+from repo_tools.release import smoke
 
 COMMIT = "a" * 40
 VERSION = "0.4.0"
 KEY_DATA = base64.b64encode(b"fixture").decode()
 RUN_ID = 501
 RUN_URL = f"https://github.com/{rp.REPOSITORY}/actions/runs/{RUN_ID}"
+NEWER_RUN_ID = 502
+LATEST_RUN_ID = 2101
 
 
 def fake_socket(_: Path) -> bool:
@@ -84,6 +87,295 @@ def workflow_run_payload(
         "jobs": jobs,
         "url": RUN_URL,
     }
+
+
+def recorded_smoke_payload(run_id: int, **overrides: object) -> dict[str, object]:
+    values: dict[str, object] = {
+        "status": "completed",
+        "conclusion": "success",
+        "sha": COMMIT,
+        "branch": "main",
+        "event": "workflow_dispatch",
+        "path": ".github/workflows/release-smoke.yml",
+        "repository": rp.REPOSITORY,
+        "created": "2026-12-10T12:00:00Z",
+    }
+    values.update(overrides)
+    return {
+        "database_id": run_id,
+        "head_branch": values["branch"],
+        "head_sha": values["sha"],
+        "status": values["status"],
+        "conclusion": values["conclusion"],
+        "html_url": f"https://github.com/{rp.REPOSITORY}/actions/runs/{run_id}",
+        "event": values["event"],
+        "path": values["path"],
+        "created_at": values["created"],
+        "repository": {"full_name": values["repository"]},
+    }
+
+
+def recorded_smoke_jobs(
+    *,
+    skipped: str | None = None,
+    failed: str | None = None,
+    missing: str | None = None,
+    duplicate: str | None = None,
+) -> list[dict[str, str]]:
+    jobs = []
+    for triple in rt.TRIPLES:
+        name = f"build / {release_target_name().format(triple=triple)}"
+        if triple == missing:
+            continue
+        conclusion = (
+            "skipped" if triple == skipped else "failure" if triple == failed else "success"
+        )
+        jobs.append(
+            {
+                "name": name,
+                "status": "completed",
+                "conclusion": conclusion,
+                "url": RUN_URL,
+                "html_url": RUN_URL,
+            }
+        )
+        if triple == duplicate:
+            jobs.append(
+                {
+                    "name": name,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "url": RUN_URL,
+                    "html_url": RUN_URL,
+                }
+            )
+    return jobs
+
+
+def recorded_smoke_artifacts(*names: str) -> str:
+    return json.dumps({"artifacts": [{"name": name} for name in names]})
+
+
+def test_recorded_smoke_chooses_newest_qualifying_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    older, newest = (
+        recorded_smoke_payload(501),
+        recorded_smoke_payload(502, created="2026-12-11T12:00:00Z"),
+    )
+    calls: list[tuple[str, ...]] = []
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        endpoint = arguments[-1]
+        calls.append(arguments)
+        if "/workflows/" in endpoint:
+            assert endpoint.startswith(f"repos/{rp.REPOSITORY}/")
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps({"workflow_runs": [older, newest]}), ""
+            )
+        if endpoint.endswith("/jobs?per_page=100"):
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps({"jobs": recorded_smoke_jobs()}), ""
+            )
+        assert endpoint == f"repos/{rp.REPOSITORY}/actions/runs/502/artifacts?per_page=100"
+        return subprocess.CompletedProcess(
+            arguments, 0, recorded_smoke_artifacts(*smoke.ARTIFACTS), ""
+        )
+
+    monkeypatch.setattr(rp, "run", run)
+    result = rp.recorded_smoke_run(COMMIT)
+    assert result.database_id == NEWER_RUN_ID
+    assert all(any(arg.startswith(f"repos/{rp.REPOSITORY}/") for arg in call) for call in calls)
+
+
+@pytest.mark.parametrize(
+    "candidate",
+    [
+        {"repository": "someone/else"},
+        {"path": ".github/workflows/other.yml"},
+        {"event": "push"},
+        {"branch": "topic"},
+        {"sha": "b" * 40},
+        {"status": "in_progress", "conclusion": None},
+        {"status": "completed", "conclusion": "failure"},
+    ],
+)
+def test_recorded_smoke_skips_wrong_identity_or_unsuccessful_run(
+    monkeypatch: pytest.MonkeyPatch, candidate: dict[str, object]
+) -> None:
+    payload = recorded_smoke_payload(501, **candidate)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(
+            arguments, 0, json.dumps({"workflow_runs": [payload]}), ""
+        )
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="no successful recorded smoke"):
+        rp.recorded_smoke_run(COMMIT)
+
+
+@pytest.mark.parametrize("job_change", ["missing", "duplicate", "skipped", "failed"])
+def test_recorded_smoke_requires_each_target_to_succeed_once(
+    monkeypatch: pytest.MonkeyPatch, job_change: str
+) -> None:
+    candidate = recorded_smoke_payload(501)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        endpoint = arguments[-1]
+        if "/workflows/" in endpoint:
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps({"workflow_runs": [candidate]}), ""
+            )
+        if endpoint.endswith("/jobs?per_page=100"):
+            return subprocess.CompletedProcess(
+                arguments,
+                0,
+                json.dumps({"jobs": recorded_smoke_jobs(**{job_change: rt.TRIPLES[0]})}),
+                "",
+            )
+        return subprocess.CompletedProcess(
+            arguments, 0, recorded_smoke_artifacts(*smoke.ARTIFACTS), ""
+        )
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="no successful recorded smoke"):
+        rp.recorded_smoke_run(COMMIT)
+
+
+def test_recorded_smoke_searches_later_pages_and_breaks_ties_by_run_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    older_page = [recorded_smoke_payload(i, conclusion="failure") for i in range(1000, 1100)]
+    tied = recorded_smoke_payload(2100)
+    highest = recorded_smoke_payload(2101)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        endpoint = arguments[-1]
+        if "/workflows/" in endpoint:
+            page = int(endpoint.split("&page=")[1])
+            runs = older_page if page == 1 else [tied, highest]
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps({"workflow_runs": runs}), ""
+            )
+        if endpoint.endswith("/jobs?per_page=100"):
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps({"jobs": recorded_smoke_jobs()}), ""
+            )
+        assert endpoint.endswith("/runs/2101/artifacts?per_page=100")
+        return subprocess.CompletedProcess(
+            arguments, 0, recorded_smoke_artifacts(*smoke.ARTIFACTS), ""
+        )
+
+    monkeypatch.setattr(rp, "run", run)
+    assert rp.recorded_smoke_run(COMMIT).database_id == LATEST_RUN_ID
+
+
+def test_recorded_smoke_requires_both_artifacts_on_the_same_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payloads = [recorded_smoke_payload(501), recorded_smoke_payload(502)]
+    artifact_responses = [
+        recorded_smoke_artifacts(smoke.ARTIFACTS[0]),
+        recorded_smoke_artifacts(smoke.ARTIFACTS[1]),
+    ]
+    seen_artifact_ids: list[int] = []
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        endpoint = arguments[-1]
+        if "/workflows/" in endpoint:
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps({"workflow_runs": payloads}), ""
+            )
+        if endpoint.endswith("/jobs?per_page=100"):
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps({"jobs": recorded_smoke_jobs()}), ""
+            )
+        run_id = int(endpoint.split("/runs/")[1].split("/")[0])
+        seen_artifact_ids.append(run_id)
+        return subprocess.CompletedProcess(arguments, 0, artifact_responses.pop(), "")
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="no successful recorded smoke"):
+        rp.recorded_smoke_run(COMMIT)
+    assert seen_artifact_ids == [502, 501]
+
+
+@pytest.mark.parametrize("missing", [0, 1])
+def test_recorded_smoke_requires_each_artifact(
+    monkeypatch: pytest.MonkeyPatch, missing: int
+) -> None:
+    payload = recorded_smoke_payload(501)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        endpoint = arguments[-1]
+        if "/workflows/" in endpoint:
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps({"workflow_runs": [payload]}), ""
+            )
+        if endpoint.endswith("/jobs?per_page=100"):
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps({"jobs": recorded_smoke_jobs()}), ""
+            )
+        return subprocess.CompletedProcess(
+            arguments,
+            0,
+            recorded_smoke_artifacts(
+                *[name for i, name in enumerate(smoke.ARTIFACTS) if i != missing]
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="no successful recorded smoke"):
+        rp.recorded_smoke_run(COMMIT)
+
+
+@pytest.mark.parametrize("failed", ["list", "jobs", "artifacts", "malformed"])
+def test_recorded_smoke_refuses_failed_or_malformed_reads(
+    monkeypatch: pytest.MonkeyPatch, failed: str
+) -> None:
+    candidate = recorded_smoke_payload(501)
+
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        endpoint = arguments[-1]
+        if "/workflows/" in endpoint:
+            if failed == "malformed":
+                return subprocess.CompletedProcess(arguments, 0, "{bad", "")
+            if failed == "list":
+                return subprocess.CompletedProcess(arguments, 1, "", "offline")
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps({"workflow_runs": [candidate]}), ""
+            )
+        if endpoint.endswith("/jobs?per_page=100"):
+            if failed == "jobs":
+                return subprocess.CompletedProcess(arguments, 1, "", "offline")
+            return subprocess.CompletedProcess(
+                arguments, 0, json.dumps({"jobs": recorded_smoke_jobs()}), ""
+            )
+        return subprocess.CompletedProcess(
+            arguments,
+            1 if failed == "artifacts" else 0,
+            "" if failed == "artifacts" else recorded_smoke_artifacts(*smoke.ARTIFACTS),
+            "offline" if failed == "artifacts" else "",
+        )
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError):
+        rp.recorded_smoke_run(COMMIT)
+
+
+def test_recorded_smoke_empty_results_and_invalid_metadata_refuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def run(*arguments: str, **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(arguments, 0, json.dumps({"workflow_runs": []}), "")
+
+    monkeypatch.setattr(rp, "run", run)
+    with pytest.raises(rp.ReleasePublishError, match="no successful recorded smoke"):
+        rp.recorded_smoke_run(COMMIT)
+    with pytest.raises(rp.ReleasePublishError, match="full commit SHA"):
+        rp.recorded_smoke_run("bad")
 
 
 def draft_release_payload(

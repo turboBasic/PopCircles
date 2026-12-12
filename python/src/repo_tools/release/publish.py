@@ -14,7 +14,7 @@ from typing import Never
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from repo_tools.release import trust
+from repo_tools.release import smoke, trust
 
 REPOSITORY = "turboBasic/PopCircles"
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -29,6 +29,7 @@ TOOLS = ("cargo", "gh", "git", "mise", "op", "ssh-keygen")
 RUN_APPEAR_TIMEOUT_S = 90
 RUN_COMPLETION_TIMEOUT_S = 90 * 60
 RUN_POLL_INTERVAL_S = 3
+SMOKE_PAGE_SIZE = 100
 EXPECTED_RELEASE_ASSETS = frozenset((*trust.payload_names(), trust.BUNDLE))
 
 
@@ -57,6 +58,19 @@ class ListedRun(BaseModel):
     url: str
 
 
+class RecordedSmokeRun(ListedRun):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    database_id: int
+    head_branch: str
+    head_sha: str
+    url: str = Field(alias="html_url")
+    event: str
+    path: str
+    repository: dict[str, str]
+    created_at: str
+
+
 class WorkflowJob(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
 
@@ -64,6 +78,10 @@ class WorkflowJob(BaseModel):
     status: str
     conclusion: str | None = None
     url: str
+
+    @classmethod
+    def from_actions_api(cls, payload: dict[str, object]) -> WorkflowJob:
+        return cls.model_validate({**payload, "url": payload.get("html_url", "")})
 
 
 class WorkflowRun(ListedRun):
@@ -330,19 +348,116 @@ def find_release_run(tag: str, commit: str) -> ListedRun:
         time.sleep(RUN_POLL_INTERVAL_S)
 
 
+def required_target_jobs(jobs: list[WorkflowJob]) -> dict[str, list[WorkflowJob]]:
+    return {
+        f"{triple} release target": [
+            job
+            for job in jobs
+            if job.name.strip().casefold() == f"build / release target ({triple})"
+        ]
+        for triple in trust.TRIPLES
+    }
+
+
 def required_jobs(jobs: list[WorkflowJob]) -> dict[str, list[WorkflowJob]]:
     found = {
         name: [job for job in jobs if job.name.strip().casefold() == name]
         for name in ("authorize", "gate", "attest", "publish")
     }
-    for triple in trust.TRIPLES:
-        key = f"{triple} release target"
-        found[key] = [
-            job
-            for job in jobs
-            if job.name.strip().casefold() == f"build / release target ({triple})"
-        ]
-    return found
+    return found | required_target_jobs(jobs)
+
+
+def recorded_smoke_candidates(commit: str, page: int) -> list[RecordedSmokeRun]:
+    result = run(
+        "gh",
+        "api",
+        "--paginate",
+        f"repos/{REPOSITORY}/actions/workflows/release-smoke.yml/runs?branch=main&event=workflow_dispatch&head_sha={commit}&per_page={SMOKE_PAGE_SIZE}&page={page}",
+    )
+    if result.returncode:
+        refuse(f"recorded smoke lookup failed on page {page}: {result.stderr.strip()}")
+    try:
+        payload = TypeAdapter(dict[str, object]).validate_json(result.stdout)
+        runs = TypeAdapter(list[RecordedSmokeRun]).validate_python(payload.get("workflow_runs"))
+    except ValidationError as error:
+        refuse(f"recorded smoke lookup page {page} returned malformed data: {error}")
+    return runs
+
+
+def recorded_smoke_run(commit: str) -> RecordedSmokeRun:
+    if not COMMIT_PATTERN.fullmatch(commit):
+        refuse("recorded smoke lookup requires a full commit SHA")
+    page = 1
+    while True:
+        candidates = recorded_smoke_candidates(commit, page)
+        candidates.sort(key=lambda item: (item.created_at, item.database_id), reverse=True)
+        for candidate in candidates:
+            if (
+                candidate.repository.get("full_name") != REPOSITORY
+                or candidate.path != ".github/workflows/release-smoke.yml"
+                or candidate.head_branch != "main"
+                or candidate.event != "workflow_dispatch"
+                or candidate.head_sha != commit
+                or candidate.status != "completed"
+                or candidate.conclusion != "success"
+            ):
+                continue
+            jobs = recorded_smoke_jobs(candidate.database_id)
+            targets = required_target_jobs(jobs)
+            invalid = [
+                name
+                for name, matches in targets.items()
+                if len(matches) != 1
+                or matches[0].status != "completed"
+                or matches[0].conclusion != "success"
+            ]
+            if invalid:
+                continue
+            artifacts = run(
+                "gh",
+                "api",
+                f"repos/{REPOSITORY}/actions/runs/{candidate.database_id}/artifacts?per_page=100",
+            )
+            if artifacts.returncode:
+                refuse(
+                    f"could not read artifacts for recorded smoke run {candidate.database_id}: "
+                    f"{artifacts.stderr.strip()}"
+                )
+            try:
+                payload = TypeAdapter(dict[str, object]).validate_json(artifacts.stdout)
+                artifact_rows = TypeAdapter(list[dict[str, str]]).validate_python(
+                    payload.get("artifacts"), strict=True
+                )
+                names = {item["name"] for item in artifact_rows}
+            except (ValidationError, KeyError) as error:
+                refuse(
+                    f"recorded smoke run {candidate.database_id} returned malformed artifacts: "
+                    f"{error}"
+                )
+            if set(smoke.ARTIFACTS) <= names:
+                return candidate
+        if len(candidates) < SMOKE_PAGE_SIZE:
+            break
+        page += 1
+    refuse("no successful recorded smoke for this commit; run `mise run release:smoke main`")
+
+
+def recorded_smoke_jobs(run_id: int) -> list[WorkflowJob]:
+    result = run(
+        "gh",
+        "api",
+        f"repos/{REPOSITORY}/actions/runs/{run_id}/jobs?per_page=100",
+    )
+    if result.returncode:
+        refuse(f"could not read jobs for recorded smoke run {run_id}: {result.stderr.strip()}")
+    try:
+        payload = TypeAdapter(dict[str, object]).validate_json(result.stdout)
+        rows = TypeAdapter(list[dict[str, object]]).validate_python(
+            payload.get("jobs"), strict=True
+        )
+        return [WorkflowJob.from_actions_api(row) for row in rows]
+    except ValidationError as error:
+        refuse(f"recorded smoke run {run_id} returned malformed jobs: {error}")
 
 
 def verify_workflow_jobs(jobs: list[WorkflowJob]) -> None:
