@@ -58,6 +58,18 @@ class ListedRun(BaseModel):
     url: str
 
 
+class SmokeRepository(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    full_name: str
+
+
+class SmokeArtifact(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    name: str
+
+
 class RecordedSmokeRun(ListedRun):
     model_config = ConfigDict(strict=True, extra="ignore")
 
@@ -67,7 +79,7 @@ class RecordedSmokeRun(ListedRun):
     url: str = Field(alias="html_url")
     event: str
     path: str
-    repository: dict[str, str]
+    repository: SmokeRepository
     created_at: str
 
 
@@ -81,7 +93,7 @@ class WorkflowJob(BaseModel):
 
     @classmethod
     def from_actions_api(cls, payload: dict[str, object]) -> WorkflowJob:
-        return cls.model_validate({**payload, "url": payload.get("html_url", "")})
+        return cls.model_validate({**payload, "url": payload.get("html_url")})
 
 
 class WorkflowRun(ListedRun):
@@ -371,7 +383,6 @@ def recorded_smoke_candidates(commit: str, page: int) -> list[RecordedSmokeRun]:
     result = run(
         "gh",
         "api",
-        "--paginate",
         f"repos/{REPOSITORY}/actions/workflows/release-smoke.yml/runs?branch=main&event=workflow_dispatch&head_sha={commit}&per_page={SMOKE_PAGE_SIZE}&page={page}",
     )
     if result.returncode:
@@ -393,7 +404,7 @@ def recorded_smoke_run(commit: str) -> RecordedSmokeRun:
         candidates.sort(key=lambda item: (item.created_at, item.database_id), reverse=True)
         for candidate in candidates:
             if (
-                candidate.repository.get("full_name") != REPOSITORY
+                candidate.repository.full_name != REPOSITORY
                 or candidate.path != ".github/workflows/release-smoke.yml"
                 or candidate.head_branch != "main"
                 or candidate.event != "workflow_dispatch"
@@ -413,27 +424,7 @@ def recorded_smoke_run(commit: str) -> RecordedSmokeRun:
             ]
             if invalid:
                 continue
-            artifacts = run(
-                "gh",
-                "api",
-                f"repos/{REPOSITORY}/actions/runs/{candidate.database_id}/artifacts?per_page=100",
-            )
-            if artifacts.returncode:
-                refuse(
-                    f"could not read artifacts for recorded smoke run {candidate.database_id}: "
-                    f"{artifacts.stderr.strip()}"
-                )
-            try:
-                payload = TypeAdapter(dict[str, object]).validate_json(artifacts.stdout)
-                artifact_rows = TypeAdapter(list[dict[str, str]]).validate_python(
-                    payload.get("artifacts"), strict=True
-                )
-                names = {item["name"] for item in artifact_rows}
-            except (ValidationError, KeyError) as error:
-                refuse(
-                    f"recorded smoke run {candidate.database_id} returned malformed artifacts: "
-                    f"{error}"
-                )
+            names = recorded_smoke_artifacts(candidate.database_id)
             if set(smoke.ARTIFACTS) <= names:
                 return candidate
         if len(candidates) < SMOKE_PAGE_SIZE:
@@ -443,21 +434,51 @@ def recorded_smoke_run(commit: str) -> RecordedSmokeRun:
 
 
 def recorded_smoke_jobs(run_id: int) -> list[WorkflowJob]:
-    result = run(
-        "gh",
-        "api",
-        f"repos/{REPOSITORY}/actions/runs/{run_id}/jobs?per_page=100",
-    )
-    if result.returncode:
-        refuse(f"could not read jobs for recorded smoke run {run_id}: {result.stderr.strip()}")
-    try:
-        payload = TypeAdapter(dict[str, object]).validate_json(result.stdout)
-        rows = TypeAdapter(list[dict[str, object]]).validate_python(
-            payload.get("jobs"), strict=True
+    jobs: list[WorkflowJob] = []
+    page = 1
+    while True:
+        result = run(
+            "gh",
+            "api",
+            f"repos/{REPOSITORY}/actions/runs/{run_id}/jobs?per_page={SMOKE_PAGE_SIZE}&page={page}",
         )
-        return [WorkflowJob.from_actions_api(row) for row in rows]
-    except ValidationError as error:
-        refuse(f"recorded smoke run {run_id} returned malformed jobs: {error}")
+        if result.returncode:
+            refuse(f"could not read jobs for recorded smoke run {run_id}: {result.stderr.strip()}")
+        try:
+            payload = TypeAdapter(dict[str, object]).validate_json(result.stdout)
+            rows = TypeAdapter(list[dict[str, object]]).validate_python(
+                payload.get("jobs"), strict=True
+            )
+            jobs.extend(WorkflowJob.from_actions_api(row) for row in rows)
+        except ValidationError as error:
+            refuse(f"recorded smoke run {run_id} returned malformed jobs: {error}")
+        if len(rows) < SMOKE_PAGE_SIZE:
+            return jobs
+        page += 1
+
+
+def recorded_smoke_artifacts(run_id: int) -> set[str]:
+    names: set[str] = set()
+    page = 1
+    while True:
+        result = run(
+            "gh",
+            "api",
+            f"repos/{REPOSITORY}/actions/runs/{run_id}/artifacts?per_page={SMOKE_PAGE_SIZE}&page={page}",
+        )
+        if result.returncode:
+            refuse(
+                f"could not read artifacts for recorded smoke run {run_id}: {result.stderr.strip()}"
+            )
+        try:
+            payload = TypeAdapter(dict[str, object]).validate_json(result.stdout)
+            rows = TypeAdapter(list[SmokeArtifact]).validate_python(payload.get("artifacts"))
+        except ValidationError as error:
+            refuse(f"recorded smoke run {run_id} returned malformed artifacts: {error}")
+        names.update(artifact.name for artifact in rows)
+        if len(rows) < SMOKE_PAGE_SIZE:
+            return names
+        page += 1
 
 
 def verify_workflow_jobs(jobs: list[WorkflowJob]) -> None:
