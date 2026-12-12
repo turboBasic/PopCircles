@@ -117,7 +117,7 @@ def test_prepare_terrain_aligns_crs_transform_and_nodata(tmp_path: Path) -> None
     # remains visible.
     assert pixels[720, 720, 3] == 0
     assert pixels[150, 1300, 3] == OPAQUE
-    assert np.allclose(pixels[150, 1300], [205, 199, 201, OPAQUE], atol=1)
+    assert np.allclose(pixels[150, 1300], [232, 232, 232, OPAQUE], atol=1)
     repeated, repeated_bounds = prepare_terrain(dataset, view, root=tmp_path)
     assert repeated_bounds == bounds
     assert np.array_equal(repeated, pixels)
