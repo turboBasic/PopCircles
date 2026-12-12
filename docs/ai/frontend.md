@@ -60,6 +60,7 @@ has its own data colors and is not part of the page palette.
 | `--surface` | Primary workspace surfaces |
 | `--surface-2` | Raised controls and supporting panels |
 | `--surface-quiet` | Quiet inset panels |
+| `--figure-bg` | Map figure and map image frame; `--surface` in light mode, `--surface-2` in dark mode |
 | `--muted` | Quiet component surfaces |
 | `--muted-foreground` | Supporting text |
 | `--text` | Primary text on neutral surfaces |

@@ -45,7 +45,7 @@
     width: 100%;
     margin-inline: auto;
     overflow: hidden;
-    background: var(--surface-2);
+    background: var(--figure-bg);
   }
   .map-link {
     display: block;

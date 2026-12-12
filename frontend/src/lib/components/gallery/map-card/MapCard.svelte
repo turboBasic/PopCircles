@@ -41,7 +41,7 @@
     min-width: 0;
     margin: 0;
     overflow: hidden;
-    background: var(--surface-2);
+    background: var(--figure-bg);
     border: 1px solid var(--line);
     border-radius: 0.8rem;
   }
@@ -50,6 +50,7 @@
   }
   figcaption {
     padding: 0;
+    background: var(--surface-2);
     color: var(--muted-foreground);
     font-size: 0.85rem;
   }
