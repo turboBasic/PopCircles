@@ -243,6 +243,10 @@ absent. Do not retry blindly or move a tag: if a release is already published, t
 and the next attempt requires a version bump. Historical unsigned tags remain unchanged and do not
 satisfy this prospective signing policy.
 
+An unpublished release can be retried under the same tag only after deleting its tag, its draft
+Release and every workflow run for that tag with `gh run delete`: GitHub keeps a run after its tag is
+gone, and the publisher refuses a run that names another commit.
+
 ### Updating the Homebrew tap
 
 Only stage a tap change after the maintainer has published the verified GitHub release. From a PopCircles

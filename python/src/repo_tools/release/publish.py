@@ -352,7 +352,8 @@ def find_release_run(tag: str, commit: str) -> ListedRun:
             if candidate.head_sha != commit:
                 refuse(
                     f"release workflow run {candidate.url} names {candidate.head_sha}, "
-                    f"expected {commit}"
+                    f"expected {commit}; if a deleted tag of the same name left it behind, "
+                    "delete that run with `gh run delete` before retrying"
                 )
             return candidate
         if time.monotonic() >= deadline:
