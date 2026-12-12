@@ -534,7 +534,8 @@ def wait_for_release_run(tag: str, commit: str) -> WorkflowRun:
         required = required_jobs(current.jobs)
         for name, matches in required.items():
             for job in matches:
-                if job.conclusion is not None and job.conclusion != "success":
+                # gh reports "" for a job that has not concluded
+                if job.conclusion and job.conclusion != "success":
                     refuse(
                         f"release workflow required job {name} concluded "
                         f"{job.conclusion}: {job.url}"
