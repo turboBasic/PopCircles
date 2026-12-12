@@ -726,10 +726,9 @@ def promote_verified_draft(
 
 
 def execute(request: Request) -> WorkflowRun:
-    phase("release smoke")
-    smoke = run("mise", "run", "release:smoke")
-    if smoke.returncode:
-        refuse(f"release smoke failed; no tag was created: {smoke.stderr.strip()}")
+    phase("recorded release smoke lookup")
+    smoke_run = recorded_smoke_run(request.commit)
+    print(f"verified recorded release smoke {smoke_run.url}")
     require_source(request)
     key = public_key(request.key_item)
     create_tag(request, key)
