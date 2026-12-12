@@ -102,7 +102,7 @@ def recorded_smoke_payload(run_id: int, **overrides: str | None) -> dict[str, ob
     }
     values.update(overrides)
     return {
-        "database_id": run_id,
+        "id": run_id,
         "head_branch": values["branch"],
         "head_sha": values["sha"],
         "status": values["status"],

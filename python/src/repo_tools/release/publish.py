@@ -73,7 +73,7 @@ class SmokeArtifact(BaseModel):
 class RecordedSmokeRun(ListedRun):
     model_config = ConfigDict(strict=True, extra="ignore")
 
-    database_id: int
+    database_id: int = Field(alias="id")
     head_branch: str
     head_sha: str
     url: str = Field(alias="html_url")
