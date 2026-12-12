@@ -481,11 +481,6 @@ def _render_document(job: RenderJob, context: MapRenderContext) -> tuple[Drawn, 
         if reused is not None:
             return reused
 
-        print(
-            f"Gallery: [{job.index}/{job.total}] rendering {plan.target.name}",
-            file=sys.stderr,
-            flush=True,
-        )
         figure = _draw_gallery_map(plan, context)
     except Exception as error:
         # The early-built page is removed by `_build_gallery_output` if a map fails.
