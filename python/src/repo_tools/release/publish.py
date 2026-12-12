@@ -430,7 +430,7 @@ def recorded_smoke_run(commit: str) -> RecordedSmokeRun:
         if len(candidates) < SMOKE_PAGE_SIZE:
             break
         page += 1
-    refuse("no successful recorded smoke for this commit; run `mise run release:smoke main`")
+    refuse("no successful recorded smoke for this commit; run `mise run release:smoke --ref main`")
 
 
 def recorded_smoke_jobs(run_id: int) -> list[WorkflowJob]:

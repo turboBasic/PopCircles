@@ -237,7 +237,10 @@ def test_recorded_smoke_skips_wrong_identity_or_unsuccessful_run(
         )
 
     monkeypatch.setattr(rp, "run", run)
-    with pytest.raises(rp.ReleasePublishError, match="no successful recorded smoke"):
+    with pytest.raises(
+        rp.ReleasePublishError,
+        match=r"no successful recorded smoke.*mise run release:smoke --ref main",
+    ):
         rp.recorded_smoke_run(COMMIT)
 
 
