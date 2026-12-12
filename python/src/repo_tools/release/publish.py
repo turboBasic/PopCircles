@@ -7,13 +7,14 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Never
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from repo_tools.release import trust
+from repo_tools.release import smoke, trust
 
 REPOSITORY = "turboBasic/PopCircles"
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -28,6 +29,7 @@ TOOLS = ("cargo", "gh", "git", "mise", "op", "ssh-keygen")
 RUN_APPEAR_TIMEOUT_S = 90
 RUN_COMPLETION_TIMEOUT_S = 90 * 60
 RUN_POLL_INTERVAL_S = 3
+SMOKE_PAGE_SIZE = 100
 EXPECTED_RELEASE_ASSETS = frozenset((*trust.payload_names(), trust.BUNDLE))
 
 
@@ -56,6 +58,31 @@ class ListedRun(BaseModel):
     url: str
 
 
+class SmokeRepository(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    full_name: str
+
+
+class SmokeArtifact(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    name: str
+
+
+class RecordedSmokeRun(ListedRun):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    database_id: int = Field(alias="id")
+    head_branch: str
+    head_sha: str
+    url: str = Field(alias="html_url")
+    event: str
+    path: str
+    repository: SmokeRepository
+    created_at: str
+
+
 class WorkflowJob(BaseModel):
     model_config = ConfigDict(strict=True, extra="ignore")
 
@@ -63,6 +90,10 @@ class WorkflowJob(BaseModel):
     status: str
     conclusion: str | None = None
     url: str
+
+    @classmethod
+    def from_actions_api(cls, payload: dict[str, object]) -> WorkflowJob:
+        return cls.model_validate({**payload, "url": payload.get("html_url")})
 
 
 class WorkflowRun(ListedRun):
@@ -93,6 +124,11 @@ class DraftRelease(BaseModel):
     assets: list[ReleaseAsset]
 
 
+def phase(label: str) -> None:
+    # Before each external call, so a 1Password prompt can be attributed to it.
+    print(f"{datetime.now().astimezone():%H:%M:%S} {label}", flush=True)
+
+
 def refuse(message: str) -> Never:
     raise ReleasePublishError(message)
 
@@ -114,6 +150,7 @@ def checked(*arguments: str) -> str:
 
 
 def workspace_version() -> str:
+    phase("preflight workspace metadata")
     metadata = TypeAdapter(dict[str, object]).validate_json(
         checked("cargo", "metadata", "--format-version", "1", "--no-deps")
     )
@@ -128,7 +165,7 @@ def workspace_version() -> str:
     return versions[0]
 
 
-def require_clean_main() -> str:
+def require_clean_main(stage: str) -> str:
     branch = checked("git", "rev-parse", "--abbrev-ref", "HEAD")
     if branch != "main":
         refuse(f"release source must be checked out on main, found {branch}")
@@ -140,6 +177,7 @@ def require_clean_main() -> str:
     tracking = checked("git", "rev-parse", "origin/main")
     if commit != tracking:
         refuse(f"main HEAD {commit[:12]} does not match origin/main {tracking[:12]}")
+    phase(f"{stage} origin/main lookup")
     remote_sha, separator, remote_ref = checked(
         "git", "ls-remote", "origin", "refs/heads/main"
     ).partition("\t")
@@ -150,7 +188,8 @@ def require_clean_main() -> str:
     return commit
 
 
-def require_no_tag(tag: str) -> None:
+def require_no_tag(tag: str, stage: str) -> None:
+    phase(f"{stage} local and origin tag lookup")
     local = run("git", "show-ref", "--verify", "--quiet", f"refs/tags/{tag}")
     if local.returncode == 0:
         refuse(f"local tag {tag} already exists")
@@ -193,8 +232,9 @@ def preflight(tag: str, notes_file: Path, verified_email: str, key_item: str) ->
     version = workspace_version()
     if match.group("version") != version:
         refuse(f"tag {tag} does not match workspace version {version}")
-    commit = require_clean_main()
-    require_no_tag(tag)
+    commit = require_clean_main("preflight")
+    require_no_tag(tag, "preflight")
+    phase("preflight GitHub release lookup")
     try:
         trust.require_absent(REPOSITORY, tag)
     except (trust.TrustError, ValidationError, OSError) as error:
@@ -203,6 +243,7 @@ def preflight(tag: str, notes_file: Path, verified_email: str, key_item: str) ->
 
 
 def public_key(item: str) -> str:
+    phase("public-key read")
     result = run("op", "item", "get", item, "--fields", "label=public key")
     if result.returncode:
         refuse(f"1Password could not read the public key field: {result.stderr.strip()}")
@@ -217,10 +258,11 @@ def public_key(item: str) -> str:
 
 
 def require_source(request: Request) -> None:
-    commit = require_clean_main()
+    commit = require_clean_main("source re-check")
     if commit != request.commit:
         refuse(f"main moved during release smoke: expected {request.commit}, found {commit}")
-    require_no_tag(request.tag)
+    require_no_tag(request.tag, "source re-check")
+    phase("source re-check GitHub release lookup")
     try:
         trust.require_absent(REPOSITORY, request.tag)
     except (trust.TrustError, ValidationError, OSError) as error:
@@ -233,6 +275,7 @@ def create_tag(request: Request, key: str) -> None:
     env = os.environ.copy()
     env["SSH_AUTH_SOCK"] = str(request.signing_agent)
     env["GIT_COMMITTER_EMAIL"] = request.verified_email
+    phase("tag signing")
     result = run(
         "git",
         "-c",
@@ -258,6 +301,7 @@ def create_tag(request: Request, key: str) -> None:
 
 
 def push_tag(request: Request) -> None:
+    phase("tag push")
     result = run("git", "push", "origin", f"refs/tags/{request.tag}")
     warning_lines = [line for line in result.stderr.splitlines() if "bypass" in line.lower()]
     for line in warning_lines:
@@ -316,26 +360,125 @@ def find_release_run(tag: str, commit: str) -> ListedRun:
         time.sleep(RUN_POLL_INTERVAL_S)
 
 
+def required_target_jobs(jobs: list[WorkflowJob]) -> dict[str, list[WorkflowJob]]:
+    return {
+        f"{triple} release target": [
+            job
+            for job in jobs
+            if job.name.strip().casefold() == f"build / release target ({triple})"
+        ]
+        for triple in trust.TRIPLES
+    }
+
+
 def required_jobs(jobs: list[WorkflowJob]) -> dict[str, list[WorkflowJob]]:
     found = {
         name: [job for job in jobs if job.name.strip().casefold() == name]
         for name in ("authorize", "gate", "attest", "publish")
     }
-    for triple in trust.TRIPLES:
-        for label, prefix in (
-            ("private Python runtime", "private python runtime"),
-            ("native build", "build"),
-            ("archive assembly", "assemble"),
-        ):
-            key = f"{triple} {label}"
-            found[key] = [
-                job
-                for job in jobs
-                if job.name.casefold().startswith("build /")
-                and job.name.casefold().split("/", 1)[1].strip().startswith(prefix)
-                and triple in job.name
+    return found | required_target_jobs(jobs)
+
+
+def recorded_smoke_candidates(commit: str, page: int) -> list[RecordedSmokeRun]:
+    result = run(
+        "gh",
+        "api",
+        f"repos/{REPOSITORY}/actions/workflows/release-smoke.yml/runs?branch=main&event=workflow_dispatch&head_sha={commit}&per_page={SMOKE_PAGE_SIZE}&page={page}",
+    )
+    if result.returncode:
+        refuse(f"recorded smoke lookup failed on page {page}: {result.stderr.strip()}")
+    try:
+        payload = TypeAdapter(dict[str, object]).validate_json(result.stdout)
+        runs = TypeAdapter(list[RecordedSmokeRun]).validate_python(payload.get("workflow_runs"))
+    except ValidationError as error:
+        refuse(f"recorded smoke lookup page {page} returned malformed data: {error}")
+    return runs
+
+
+def recorded_smoke_run(commit: str) -> RecordedSmokeRun:
+    if not COMMIT_PATTERN.fullmatch(commit):
+        refuse("recorded smoke lookup requires a full commit SHA")
+    page = 1
+    while True:
+        candidates = recorded_smoke_candidates(commit, page)
+        candidates.sort(key=lambda item: (item.created_at, item.database_id), reverse=True)
+        for candidate in candidates:
+            if (
+                candidate.repository.full_name != REPOSITORY
+                or candidate.path != ".github/workflows/release-smoke.yml"
+                or candidate.head_branch != "main"
+                or candidate.event != "workflow_dispatch"
+                or candidate.head_sha != commit
+                or candidate.status != "completed"
+                or candidate.conclusion != "success"
+            ):
+                continue
+            jobs = recorded_smoke_jobs(candidate.database_id)
+            targets = required_target_jobs(jobs)
+            invalid = [
+                name
+                for name, matches in targets.items()
+                if len(matches) != 1
+                or matches[0].status != "completed"
+                or matches[0].conclusion != "success"
             ]
-    return found
+            if invalid:
+                continue
+            names = recorded_smoke_artifacts(candidate.database_id)
+            if set(smoke.ARTIFACTS) <= names:
+                return candidate
+        if len(candidates) < SMOKE_PAGE_SIZE:
+            break
+        page += 1
+    refuse("no successful recorded smoke for this commit; run `mise run release:smoke main`")
+
+
+def recorded_smoke_jobs(run_id: int) -> list[WorkflowJob]:
+    jobs: list[WorkflowJob] = []
+    page = 1
+    while True:
+        result = run(
+            "gh",
+            "api",
+            f"repos/{REPOSITORY}/actions/runs/{run_id}/jobs?per_page={SMOKE_PAGE_SIZE}&page={page}",
+        )
+        if result.returncode:
+            refuse(f"could not read jobs for recorded smoke run {run_id}: {result.stderr.strip()}")
+        try:
+            payload = TypeAdapter(dict[str, object]).validate_json(result.stdout)
+            rows = TypeAdapter(list[dict[str, object]]).validate_python(
+                payload.get("jobs"), strict=True
+            )
+            jobs.extend(WorkflowJob.from_actions_api(row) for row in rows)
+        except ValidationError as error:
+            refuse(f"recorded smoke run {run_id} returned malformed jobs: {error}")
+        if len(rows) < SMOKE_PAGE_SIZE:
+            return jobs
+        page += 1
+
+
+def recorded_smoke_artifacts(run_id: int) -> set[str]:
+    names: set[str] = set()
+    page = 1
+    while True:
+        result = run(
+            "gh",
+            "api",
+            f"repos/{REPOSITORY}/actions/runs/{run_id}/artifacts?per_page={SMOKE_PAGE_SIZE}&page={page}",
+        )
+        if result.returncode:
+            refuse(
+                f"could not read artifacts for recorded smoke run {run_id}: {result.stderr.strip()}"
+            )
+        try:
+            payload = TypeAdapter(dict[str, object]).validate_json(result.stdout)
+            rows = TypeAdapter(list[SmokeArtifact]).validate_python(payload.get("artifacts"))
+        except ValidationError as error:
+            refuse(f"recorded smoke run {run_id} returned malformed artifacts: {error}")
+        names.update(artifact.name for artifact in rows)
+        if len(rows) < SMOKE_PAGE_SIZE:
+            return names
+        page += 1
 
 
 def verify_workflow_jobs(jobs: list[WorkflowJob]) -> None:
@@ -604,13 +747,14 @@ def promote_verified_draft(
 
 
 def execute(request: Request) -> WorkflowRun:
-    smoke = run("mise", "run", "release:smoke")
-    if smoke.returncode:
-        refuse(f"release smoke failed; no tag was created: {smoke.stderr.strip()}")
+    phase("recorded release smoke lookup")
+    smoke_run = recorded_smoke_run(request.commit)
+    print(f"verified recorded release smoke {smoke_run.url}")
     require_source(request)
     key = public_key(request.key_item)
     create_tag(request, key)
     push_tag(request)
+    phase("waiting for release workflow")
     return wait_for_release_run(request.tag, request.commit)
 
 

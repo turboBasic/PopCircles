@@ -199,8 +199,8 @@ a trusted `turboBasic` SSH signing key.
 mise run release:smoke  # both build legs on demand, macOS included, publishing nothing
 ```
 
-Run it before cutting a tag, and after bumping a pinned toolchain. Nothing else in this repository ever
-compiles for `aarch64-apple-darwin` — `ci.yml` runs only on Linux — so
+Run it on `main` after the version bump lands, and again if `main` moves before publishing. Nothing else
+in this repository ever compiles for `aarch64-apple-darwin` — `ci.yml` runs only on Linux — so
 without it the first macOS compile of a tree is the tag you are trying to ship. It builds the branch as
 `origin` has it, takes about as long as a release, and leaves a run page with both complete target
 archives: no tag, no Release. It runs the same build a tag runs — `.github/workflows/release-smoke.yml` and
@@ -215,8 +215,9 @@ declares.
    configured agent socket. Write the release notes by hand. They must state that `schema_version` is
    a contract across releases and that this release may invalidate a cache or ledger, which must then
    be rebuilt. A commit range cannot provide that compatibility statement.
-3. Run the publisher once from the clean checkout. It checks the current `main` commit and version,
-   refuses existing local/remote tags and releases, runs the target build smoke, signs and pushes the
+3. Run the publisher once from that same clean `main` commit. It checks the current `main` commit and
+   version, refuses existing local/remote tags and releases, verifies a successful recorded smoke of
+   that commit, signs and pushes the
    annotated SSH tag, waits for that tag's exact workflow run, and verifies all nine draft assets and
    their provenance. The authority is `turboBasic`'s current GitHub SSH signing keys, including
    rotations and removals. Both SSH verification and GitHub's verified-tag result must succeed.
