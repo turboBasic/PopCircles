@@ -70,7 +70,13 @@ start a fresh subagent and tell it to read the source persona and the workflow b
 
 ### Private Python runtime package
 
-The installed Python component is a private PyInstaller one-directory bundle staged at
+Until the issue #434 native gates pass, released installs retain the Rust-led workflow and private
+PyInstaller runtime described here. At the distribution cutover, the public Python command is
+distributed as platform wheels and complete standalone archives, with the tested Rust worker bundled
+in both ([ADR 0025](../decisions/0025-python-wheels-are-a-supported-distribution-channel.md)). Homebrew
+continues to install the complete target archive ([ADR 0023](../decisions/0023-homebrew-distributes-complete-release-archives.md)).
+
+The current installed Python component is a private PyInstaller one-directory bundle staged at
 `<prefix>/libexec/popcircles-python/popcircles-python`; it does not add a Python command under `bin/`.
 Stage its support resources at `<prefix>/share/popcircles/data/`, and keep user data outside the
 installation prefix. The runtime receives explicit `--support-root` and `--data-root` paths.
