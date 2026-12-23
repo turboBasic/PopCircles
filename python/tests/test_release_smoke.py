@@ -70,6 +70,12 @@ def test_wheel_build_stages_the_worker_into_cibuildwheels_source_copy() -> None:
     assert 'export CIBW_ENVIRONMENT="POPCIRCLES_WORKER_SHA256=$worker_sha256"' in task
 
 
+def test_macos_wheel_repair_preserves_the_declared_deployment_floor() -> None:
+    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+
+    assert 'repair-wheel-command = "MACOSX_DEPLOYMENT_TARGET=15.0 delocate-wheel ' in project
+
+
 def test_the_smoke_dispatches_the_workflow_this_script_watches() -> None:
     text = workflow(rs.WORKFLOW)
     assert re.search(r"^\s*workflow_dispatch:$", text, re.MULTILINE)

@@ -286,6 +286,7 @@ addopts
 CNTR
 COASTL
 codegen
+delocate
 gpgsign
 keygen
 musllinux
