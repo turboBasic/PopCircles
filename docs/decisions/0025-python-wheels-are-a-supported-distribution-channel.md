@@ -39,7 +39,7 @@ a Python environment. The two native platform gates remain required before the e
 
 Wheel publication requires exact artifact identity, native installation checks, and trusted release
 promotion. A wheel must not be published from an unverified or separately rebuilt worker. Homebrew
-continues to consume the complete release archive under ADR 0023. Reopen this ruling if either supported
+continues to consume the complete release archive under ADR 0026. Reopen this ruling if either supported
 platform cannot pass the native wheel gate.
 
 ## Links

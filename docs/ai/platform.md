@@ -91,7 +91,7 @@ the prefix to a path with spaces, runs coverage and map rendering against a smal
 fixture, and checks the updated result document and PNG. The frozen process runs without Python tools on
 `PATH`, from outside the checkout, and with network access denied on both target operating systems.
 Homebrew installs the complete versioned target archive rather than rebuilding either component
-([ADR 0023](../decisions/0023-homebrew-distributes-complete-release-archives.md)).
+([ADR 0026](../decisions/0026-homebrew-installs-the-complete-release-archive.md)).
 
 ## Large input data
 
