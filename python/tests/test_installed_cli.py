@@ -124,6 +124,29 @@ def test_numeric_and_grid_commands_use_the_relocated_worker_from_unrelated_cwd(
     assert not (caller / "build" / "target" / "release" / "popcircles").exists()
 
 
+def test_help_and_version_forward_to_the_installed_rust_cli(
+    installed_package: tuple[Path, Path], tmp_path: Path
+) -> None:
+    site, _ = installed_package
+    caller = tmp_path / "outside checkout"
+    caller.mkdir()
+    data_home = tmp_path / "user data"
+
+    version = invoke_installed(site, caller, "--version", data_home=data_home)
+    assert version.returncode == 0
+    assert version.stdout.startswith(b"popcircles ")
+    assert version.stderr == b""
+
+    table_help = invoke_installed(site, caller, "table", "--help", data_home=data_home)
+    assert table_help.returncode == 0
+    assert b"Usage: popcircles table" in table_help.stdout
+    assert b"query" in table_help.stdout
+
+    query_help = invoke_installed(site, caller, "table", "query", "--help", data_home=data_home)
+    assert query_help.returncode == 0
+    assert b"Usage: popcircles table query" in query_help.stdout
+
+
 def test_country_configuration_uses_package_resources_and_data_fetch_errors_keep_status(
     installed_package: tuple[Path, Path], tmp_path: Path
 ) -> None:

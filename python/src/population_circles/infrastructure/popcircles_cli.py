@@ -91,3 +91,16 @@ def invoke_installed_worker(
     if result.returncode not in accepted_exit_codes:
         raise PopulationApplicationError(f"{stage}: Rust worker exited {result.returncode}")
     return result
+
+
+def invoke_installed_help_or_version(arguments: list[str], *, worker: Path) -> int:
+    if not worker.is_file():
+        raise PopulationApplicationError(f"installed Rust worker is missing: {worker}")
+    try:
+        result = subprocess.run(  # noqa: S603 — fixed executable path and argument vector
+            [str(worker), *arguments],
+            check=False,
+        )
+    except OSError as error:
+        raise PopulationApplicationError(f"could not launch Rust worker: {error}") from error
+    return result.returncode

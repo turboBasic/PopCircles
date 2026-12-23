@@ -323,10 +323,17 @@ def _run_map(arguments: list[str], runtime: InstalledRuntime) -> int:
 
 
 def run(arguments: list[str] | None = None, runtime: InstalledRuntime | None = None) -> int:
+    arguments = list(sys.argv[1:] if arguments is None else arguments)
+    runtime = runtime or discover()
+    if any(argument in {"-h", "--help", "-V", "--version"} for argument in arguments):
+        try:
+            return popcircles_cli.invoke_installed_help_or_version(arguments, worker=runtime.worker)
+        except PopulationApplicationError as error:
+            print(f"popcircles: {error}", file=sys.stderr)
+            return 1
     parser = _parser()
     options, rest = parser.parse_known_args(arguments)
     command, operation_args = _command_path(options.command, rest, parser)
-    runtime = runtime or discover()
     if command == ["map"]:
         return _run_map(operation_args, runtime)
     combined = "--map" in operation_args and command in (
