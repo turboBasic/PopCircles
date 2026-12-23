@@ -1,5 +1,6 @@
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::registry::{CONFIG_PATH, REGISTRY_PATH};
 
@@ -13,6 +14,9 @@ pub(crate) struct RuntimePaths {
 
 impl RuntimePaths {
     pub(crate) fn discover() -> Self {
+        if let Some(paths) = WORKER_ROOTS.get() {
+            return paths.clone();
+        }
         let installed = env::current_exe()
             .ok()
             .as_deref()
@@ -33,6 +37,10 @@ impl RuntimePaths {
             data_root,
             installed: is_installed,
         }
+    }
+
+    pub(crate) fn install_worker_roots(paths: Self) -> Result<(), Self> {
+        WORKER_ROOTS.set(paths)
     }
 
     pub(crate) fn registry_path(&self) -> PathBuf {
@@ -65,6 +73,10 @@ impl RuntimePaths {
         }
     }
 }
+
+// A worker is one process per request, so its explicit roots can be installed once and then reused by
+// existing registry and configuration readers that discover paths internally.
+static WORKER_ROOTS: OnceLock<RuntimePaths> = OnceLock::new();
 
 fn installed_support_root(executable: &Path) -> Option<PathBuf> {
     let bin = executable.parent()?;
