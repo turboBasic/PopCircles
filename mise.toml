@@ -80,6 +80,19 @@ run = [
   "build/python-wheel-venv/bin/python -c 'import importlib.util, platform, sys; assert platform.python_version() == \"3.14.11\", sys.version; assert importlib.util.find_spec(\"repo_tools\") is None; import matplotlib, pydantic, pyproj, rasterio, shapely; print(sys.executable, platform.python_version())'",
 ]
 
+[tasks."package:wheel"]
+description = "Build the CPython 3.14 platform wheel from the prebuilt release worker"
+run = '''
+set -eu
+mkdir -p build/wheels
+rm -f build/wheels/*.whl
+if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  uv run --locked --group ci cibuildwheel --output-dir build/wheels .
+else
+  uv build --wheel --python 3.14.11 --out-dir build/wheels
+fi
+'''
+
 [tasks."package:python"]
 description = "Build the private Python runtime in build/private-runtime"
 depends = ["deps"]

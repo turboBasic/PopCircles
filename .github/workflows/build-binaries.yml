@@ -73,6 +73,53 @@ jobs:
           mkdir -p build/empty-path
           env -i PATH="$PWD/build/empty-path" build/private-runtime/popcircles-python/popcircles-python --help
 
+      - name: Build the Linux wheel worker under glibc 2.28
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            image="quay.io/pypa/manylinux_2_28_x86_64@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e"
+            mkdir -p "$RUNNER_TEMP/cargo"
+            docker run --rm \
+              --volume "$GITHUB_WORKSPACE:/project" \
+              --volume "$RUNNER_TEMP/cargo:/cargo" \
+              --workdir /project \
+              --env CARGO_HOME=/cargo \
+              --env RUSTUP_HOME=/cargo/rustup \
+              --env CARGO_TARGET_DIR=/project/build/wheel-target \
+              --env HOME=/tmp/popcircles-wheel-home \
+              "$image" \
+              bash -euo pipefail -c '
+                mkdir -p "$HOME"
+                test "$(getconf GNU_LIBC_VERSION)" = "glibc 2.28"
+                curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+                  | sh -s -- -y --default-toolchain 1.100.1
+                export PATH="$CARGO_HOME/bin:$PATH"
+                cargo build --locked --release -p popcircles-cli
+                cp build/wheel-target/release/popcircles build/target/release/popcircles
+              '
+          fi
+
+      - name: Build the CPython 3.14 platform wheel
+        run: mise run package:wheel
+
+      - name: Verify and install-smoke the exact final wheel
+        env:
+          TRIPLE: ${{ matrix.triple }}
+        run: |
+          uv run --locked python -m repo_tools.release.wheel \
+            --wheel-dir build/wheels \
+            --worker build/target/release/popcircles \
+            --target "$TRIPLE" \
+            --evidence "build/wheel-evidence/$TRIPLE.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: popcircles-wheel-${{ matrix.triple }}
+          path: |
+            build/wheels/*.whl
+            build/wheel-evidence/${{ matrix.triple }}.json
+          if-no-files-found: error
+
       - name: Archive the target runtime with its checksum
         env:
           TRIPLE: ${{ matrix.triple }}

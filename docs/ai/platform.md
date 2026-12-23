@@ -397,6 +397,7 @@ benchmarks/                      reviewed, immutable benchmark history records
 .github/agents/                  Copilot persona adapters — routing only
 opencode.json                    the agent's entry point — routing only
 .github/workflows/               CI
+wheel_build.py                   stages the prebuilt worker and support data into wheels
 docs/ai-instructions.md          the router: invariants and layering
 docs/ai/                         the instruction layer, one file per subject
 docs/decisions/                  decision records, one ruling and one page each

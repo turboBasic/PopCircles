@@ -17,15 +17,16 @@ Repository = "https://github.com/turboBasic/PopCircles"
 # One entry point gives hooks, tasks and maintainers the same nested command surface.
 [project.scripts]
 popcircles = "population_circles.presentation.installed_cli:main"
-visualizer = "population_circles.presentation.cli:app"
 
 [build-system]
-requires = ["uv_build>=0.12,<0.14"]
-build-backend = "uv_build"
+requires = ["hatchling==1.28.0"]
+build-backend = "hatchling.build"
 
-[tool.uv.build-backend]
-module-root = "python/src"
-module-name = "population_circles"
+[tool.hatch.build.targets.wheel]
+packages = ["python/src/population_circles"]
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "wheel_build.py"
 
 [tool.uv.sources]
 popcircles-repo-tools = { path = "python/src", editable = true }
@@ -41,6 +42,18 @@ dev = [
   "resvg-py>=0.5.0",
   "ruff>=0.16.2",
 ]
+ci = ["cibuildwheel==4.4.0"]
+
+[tool.cibuildwheel]
+build = "cp314-*"
+
+[tool.cibuildwheel.macos]
+archs = ["arm64"]
+
+[tool.cibuildwheel.linux]
+archs = ["x86_64"]
+manylinux-x86_64-image = "quay.io/pypa/manylinux_2_28_x86_64@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e"
+repair-wheel-command = "auditwheel repair --plat manylinux_2_28_x86_64 --wheel-dir {dest_dir} {wheel}"
 
 [tool.ruff]
 line-length = 100
@@ -98,6 +111,13 @@ ignore = [
 ]
 "python/src/repo_tools/private_runtime_smoke.py" = [
   "S603", # the smoke harness launches the freshly built frozen executable with fixed arguments
+]
+"python/src/repo_tools/release/wheel.py" = [
+  "S603", # inspect fixed native tools and execute the locally built worker with fixed arguments
+  "S607", # native tools are fixed names provided by the target runner's toolchain
+]
+"wheel_build.py" = [
+  "S603", # execute the locally built release worker with fixed arguments
 ]
 "python/tests/*.py" = [
   "S101", # assert is how pytest asserts

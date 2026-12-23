@@ -1,6 +1,6 @@
+import sys
 from pathlib import Path
 
-import typer
 from shapely.geometry.base import BaseGeometry
 
 from population_circles.application.ports import PopulationRunner
@@ -34,6 +34,10 @@ from population_circles.presentation.maps.presentation_config import (
 from population_circles.runtime_composition import (
     render_map_collaborators as _render_map_collaborators,
 )
+
+
+def report_progress(message: str) -> None:
+    sys.stderr.write(f"{message}\n")
 
 
 def render_map_collaborators(
@@ -122,11 +126,11 @@ def gallery_build_collaborators(
         country_sweep=CountrySweepCollaborators(
             set(presentation.gallery.excluded_country_ids),
             enrich_saved_document,
-            lambda message: typer.echo(message, err=True),
+            report_progress,
         ),
         build_frontend=gallery_output.build_frontend,
         write_header=gallery_output.write_header_background,
         render_documents=render_gallery_documents,
         page_data=gallery_page_data.page_data,
-        report=lambda message: typer.echo(message, err=True),
+        report=report_progress,
     )

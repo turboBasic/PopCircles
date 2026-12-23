@@ -7,6 +7,7 @@ dependencies = ["typer>=0.20.0"]
 
 [project.scripts]
 repo-tools = "repo_tools.cli:app"
+visualizer = "population_circles.presentation.cli:app"
 
 [build-system]
 requires = ["uv_build>=0.12,<0.14"]
