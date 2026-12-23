@@ -1,13 +1,19 @@
 import json
+import os
+import signal
 import subprocess
+from contextlib import suppress
 from pathlib import Path
 
 from population_circles.application.errors import PopulationApplicationError
 from population_circles.application.ports import PopulationCommandResult
 
 # ruff: noqa: PLR0913, TRY003, EM102
+# cspell:ignore killpg
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
+WORKER_PROTOCOL_TIMEOUT_SECONDS = 30.0
+BOUNDED_OPERATION_TIMEOUT_SECONDS = 300.0
 
 
 def invoke_popcircles_cli(
@@ -42,6 +48,7 @@ def invoke_installed_worker(
     config: Path | None = None,
     log_level: str = "info",
     accepted_exit_codes: tuple[int, ...] = (0,),
+    timeout: float | None = BOUNDED_OPERATION_TIMEOUT_SECONDS,
 ) -> PopulationCommandResult:
     if not worker.is_file():
         message = f"{stage}: installed Rust worker is missing: {worker}"
@@ -55,15 +62,32 @@ def invoke_installed_worker(
         "log_level": log_level,
     }
     try:
-        result = subprocess.run(  # noqa: S603 — fixed executable path and argument vector
+        process = subprocess.Popen(  # noqa: S603 — fixed executable path and argument vector
             [str(worker), "--worker"],
-            input=(json.dumps(request) + "\n").encode(),
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            check=False,
+            start_new_session=os.name == "posix",
         )
     except OSError as error:
         message = f"{stage}: could not launch Rust worker: {error}"
         raise PopulationApplicationError(message) from error
+    try:
+        stdout, _ = process.communicate((json.dumps(request) + "\n").encode(), timeout=timeout)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt) as error:
+        if os.name == "posix":
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+        elif process.poll() is None:
+            process.kill()
+        process.communicate()
+        if isinstance(error, subprocess.TimeoutExpired):
+            raise PopulationApplicationError(
+                f"{stage}: Rust worker exceeded its {timeout:g}s deadline"
+            ) from error
+        raise
+    result = subprocess.CompletedProcess(
+        [str(worker), "--worker"], process.returncode, stdout=stdout, stderr=b""
+    )
     if result.returncode not in accepted_exit_codes:
         raise PopulationApplicationError(f"{stage}: Rust worker exited {result.returncode}")
     return result

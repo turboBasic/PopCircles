@@ -1,12 +1,14 @@
 # pyright: reportPrivateUsage=false
 # ruff: noqa: PLR2004, SLF001
-# cspell:ignore MPLCONFIGDIR
+# cspell:ignore MPLCONFIGDIR capfd
 
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import cast
@@ -23,10 +25,17 @@ from population_circles.application.use_cases.render_map import (
     RenderMapFileRequest,
 )
 from population_circles.documents.result_document import Answer
+from population_circles.infrastructure import popcircles_cli
 from population_circles.infrastructure.geodata.dataset_registry import REPO_ROOT, load
 from population_circles.infrastructure.installed_runtime import InstalledRuntime
 from population_circles.presentation import installed_cli
 from population_circles_test_support import document
+
+
+def write_worker(path: Path, source: str) -> Path:
+    path.write_text(f"#!{sys.executable}\n{source}", encoding="utf-8")
+    path.chmod(0o755)
+    return path
 
 
 @pytest.fixture(scope="module")
@@ -297,3 +306,125 @@ def test_saved_result_map_uses_the_existing_render_use_case(
     assert output == f"{tmp_path / 'map.png'}\n"
     assert len(rendered) == 1
     assert (tmp_path / "map.png").read_bytes() == b"png"
+
+
+def test_missing_malformed_incomplete_and_failed_workers_keep_cli_errors(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    runtime = InstalledRuntime(tmp_path / "missing", tmp_path, tmp_path / "data")
+    assert installed_cli.run(["distance", "0", "0", "1", "1"], runtime) == 1
+    assert "worker is missing" in capfd.readouterr().err
+
+    for source, expected in (
+        ("print('not json')", "invalid JSON"),
+        ('print(\'{\\"document\\": \\"distance\\"}\')', "incomplete result document"),
+    ):
+        worker = write_worker(tmp_path / "worker", source)
+        runtime = InstalledRuntime(worker, tmp_path, tmp_path / "data")
+        assert installed_cli.run(["distance", "0", "0", "1", "1"], runtime) == 1
+        assert expected in capfd.readouterr().err
+
+    worker = write_worker(
+        tmp_path / "worker", "import sys\nprint('worker diagnostic', file=sys.stderr)\nsys.exit(9)"
+    )
+    runtime = InstalledRuntime(worker, tmp_path, tmp_path / "data")
+    assert installed_cli.run(["distance", "0", "0", "1", "1"], runtime) == 1
+    assert "worker diagnostic" in capfd.readouterr().err
+
+
+def test_finite_worker_deadline_kills_process_and_searches_have_no_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    worker = write_worker(tmp_path / "worker", "import time\ntime.sleep(30)")
+    runtime = InstalledRuntime(worker, tmp_path, tmp_path / "data")
+    monkeypatch.setattr(popcircles_cli, "WORKER_PROTOCOL_TIMEOUT_SECONDS", 0.05)
+
+    assert installed_cli.run(["distance", "0", "0", "1", "1"], runtime) == 1
+    assert "deadline" in capsys.readouterr().err
+    monkeypatch.setattr(popcircles_cli, "BOUNDED_OPERATION_TIMEOUT_SECONDS", 0.05)
+    assert installed_cli.run(["table", "query", "--input", "table.json"], runtime) == 1
+    assert "deadline" in capsys.readouterr().err
+    assert installed_cli._worker_timeout(["most-populous", "--radius-km", "1000"]) is None
+    assert installed_cli._worker_timeout(["table", "query", "--input", "table.json"]) == 0.05
+
+
+def test_interrupt_reaps_worker_tree_and_keeps_ledger_available(
+    tmp_path: Path,
+) -> None:
+    worker = tmp_path / "worker"
+    descendant_pid = tmp_path / "descendant.pid"
+    ledger = tmp_path / "radii.json"
+    ledger.write_text('{"radii": []}\n', encoding="utf-8")
+    write_worker(
+        worker,
+        "import json, os, subprocess, sys, time\n"
+        "request = json.loads(sys.stdin.readline())\n"
+        "if os.environ.get('WORKER_MODE') == 'reuse':\n"
+        "    assert '--ledger' in request['args']\n"
+        "    ledger_path = request['args'][request['args'].index('--ledger') + 1]\n"
+        "    assert json.load(open(ledger_path)) == {'radii': []}\n"
+        "    print(json.dumps({'document': 'distance', 'schema_version': 2, 'result': {}}))\n"
+        "else:\n"
+        f"    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"    open({str(descendant_pid)!r}, 'w').write(str(child.pid))\n"
+        "    time.sleep(60)\n",
+    )
+    source_path = str(REPO_ROOT / "python" / "src")
+    answer_json = tmp_path / "answer.json"
+    answer_png = tmp_path / "answer.png"
+    wrapper = (
+        "from pathlib import Path\n"
+        "from population_circles.infrastructure.installed_runtime import InstalledRuntime\n"
+        "from population_circles.presentation.installed_cli import run\n"
+        f"run(['smallest-for-share', '--share', '50', '--ledger', {str(ledger)!r}, "
+        f"'--map', '--output', {str(answer_json)!r}, '--map-output', "
+        f"{str(answer_png)!r}], InstalledRuntime(Path({str(worker)!r}), "
+        f"Path({str(tmp_path)!r}), Path({str(tmp_path / 'data')!r})))\n"
+    )
+    environment = {**os.environ, "PYTHONPATH": source_path, "WORKER_MODE": "block"}
+    command = subprocess.Popen(  # noqa: S603 — controlled test fixture and interpreter
+        [sys.executable, "-c", wrapper],
+        cwd=tmp_path,
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    deadline = time.monotonic() + 10
+    while not descendant_pid.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert descendant_pid.exists(), "worker did not start its controlled descendant"
+    child_pid = int(descendant_pid.read_text(encoding="utf-8"))
+    command.send_signal(signal.SIGINT)
+    command.communicate(timeout=10)
+
+    for _ in range(100):
+        try:
+            os.kill(child_pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.01)
+    else:
+        pytest.fail("worker descendant survived Ctrl-C")
+    assert ledger.read_text(encoding="utf-8") == '{"radii": []}\n'
+    assert not answer_json.exists()
+    assert not answer_png.exists()
+
+    environment["WORKER_MODE"] = "reuse"
+    resume_wrapper = wrapper.replace(
+        f", '--map', '--output', {str(answer_json)!r}, '--map-output', {str(answer_png)!r}",
+        "",
+    )
+    resumed = subprocess.run(  # noqa: S603 — controlled test fixture and interpreter
+        [sys.executable, "-c", resume_wrapper],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        check=False,
+    )
+    assert resumed.returncode == 0
+    assert resumed.stdout, resumed.stderr.decode()
+    assert json.loads(resumed.stdout) == {
+        "document": "distance",
+        "schema_version": 2,
+        "result": {},
+    }

@@ -39,6 +39,10 @@ _COMMANDS = {
 }
 _LOG_LEVELS = ("error", "warn", "info", "debug")
 _ENRICHED_DOCUMENTS = {"most-populous", "smallest", "country-smallest"}
+_UNCAPPED_SEARCHES = {
+    ("country", "smallest"),
+    ("country", "sweep"),
+}
 
 
 class _OutputCollisionError(PopulationApplicationError):
@@ -91,9 +95,22 @@ def _runner(runtime: InstalledRuntime, config: Path | None, log_level: str) -> P
             config=config,
             log_level=log_level,
             accepted_exit_codes=accepted_exit_codes,
+            timeout=_worker_timeout(arguments),
         )
 
     return run
+
+
+def _worker_timeout(arguments: list[str]) -> float | None:
+    command = tuple(arguments[:2])
+    unbounded = arguments[:1] in (["most-populous"], ["smallest-for-share"], ["sweep"])
+    if unbounded or command in _UNCAPPED_SEARCHES:
+        return None
+    if arguments[:1] == ["distance"] or command == ("grid", "describe"):
+        # Numeric and grid protocol requests finish from in-memory input or one local metadata read.
+        return popcircles_cli.WORKER_PROTOCOL_TIMEOUT_SECONDS
+    # Dataset preparation and table commands may need large local files or network fetches.
+    return popcircles_cli.BOUNDED_OPERATION_TIMEOUT_SECONDS
 
 
 def _enrich(result: bytes, runtime: InstalledRuntime, runner: PopulationRunner) -> bytes:
