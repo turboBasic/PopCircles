@@ -43,7 +43,9 @@ def render_map_collaborators(
 
 
 def circle_result_collaborators(
-    support_root: Path | None = None, data_root: Path | None = None
+    support_root: Path | None = None,
+    data_root: Path | None = None,
+    run_population_command: PopulationRunner | None = None,
 ) -> CircleResultCollaborators:
     registry = load() if support_root is None else load(support_root)
 
@@ -59,7 +61,11 @@ def circle_result_collaborators(
         )
 
     return CircleResultCollaborators(
-        run_population_command=popcircles_cli.invoke_popcircles_cli,
+        run_population_command=(
+            run_population_command
+            if run_population_command is not None
+            else popcircles_cli.invoke_popcircles_cli
+        ),
         load_boundaries=load_boundaries,
         publish_file=write_bytes_atomically,
     )

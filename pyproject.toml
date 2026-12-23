@@ -16,6 +16,7 @@ Repository = "https://github.com/turboBasic/PopCircles"
 
 # One entry point gives hooks, tasks and maintainers the same nested command surface.
 [project.scripts]
+popcircles = "population_circles.presentation.installed_cli:main"
 repo-tools = "repo_tools.cli:app"
 visualizer = "population_circles.presentation.cli:app"
 
