@@ -1,3 +1,5 @@
+import hashlib
+import os
 import platform
 import subprocess
 import sys
@@ -28,9 +30,14 @@ class WheelBuildHook(BuildHookInterface):
             message = f"unsupported wheel host: {platform.system()}/{platform.machine()}"
             raise WheelBuildError(message)
         root = Path(self.root)
-        worker = root / "build/target/release/popcircles"
+        worker = root / "python/src/population_circles/_native/popcircles"
         if not worker.is_file() or not worker.stat().st_mode & 0o111:
             message = f"release worker is missing or not executable: {worker}"
+            raise WheelBuildError(message)
+        expected_digest = os.environ.get("POPCIRCLES_WORKER_SHA256")
+        actual_digest = hashlib.sha256(worker.read_bytes()).hexdigest()
+        if expected_digest is None or actual_digest != expected_digest:
+            message = "staged release worker does not match the packaging input digest"
             raise WheelBuildError(message)
         result = subprocess.run([worker, "--version"], check=True, capture_output=True, text=True)
         if result.stdout.strip() != f"popcircles {self.metadata.version}":

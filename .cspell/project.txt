@@ -13,6 +13,8 @@ archs
 auditwheel
 binstall
 cibuildwheel
+cibuildwheels
+CIBW
 codesign
 commitizen
 cspell

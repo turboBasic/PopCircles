@@ -84,9 +84,23 @@ run = [
 description = "Build the CPython 3.14 platform wheel from the prebuilt release worker"
 run = '''
 set -eu
+worker=build/target/release/popcircles
+staged_worker=python/src/population_circles/_native/popcircles
+test -x "$worker"
+staged_directory=$(dirname "$staged_worker")
+made_staged_directory=false
+if [ ! -d "$staged_directory" ]; then
+  mkdir "$staged_directory"
+  made_staged_directory=true
+fi
+cp "$worker" "$staged_worker"
+trap 'rm -f "$staged_worker"; if [ "$made_staged_directory" = "true" ]; then rmdir "$staged_directory"; fi' EXIT
+worker_sha256="$(uv run --locked python -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("python/src/population_circles/_native/popcircles").read_bytes()).hexdigest())')"
+export POPCIRCLES_WORKER_SHA256="$worker_sha256"
 mkdir -p build/wheels
 rm -f build/wheels/*.whl
 if [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  export CIBW_ENVIRONMENT="POPCIRCLES_WORKER_SHA256=$worker_sha256"
   uv run --locked --group ci cibuildwheel --output-dir build/wheels .
 else
   uv build --wheel --python 3.14.11 --out-dir build/wheels

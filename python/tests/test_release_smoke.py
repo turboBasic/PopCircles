@@ -7,6 +7,7 @@ import repo_tools.release.smoke as rs
 import repo_tools.release.trust as rt
 
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github/workflows"
+ROOT = WORKFLOWS.parent.parent
 
 
 def workflow(name: str) -> str:
@@ -55,6 +56,17 @@ def test_complete_archives_use_the_documented_native_build_floors() -> None:
     positions = [build.index(step) for step in wheel_worker_steps]
     assert positions == sorted(positions)
     assert not re.search(r"^\s*if:|continue-on-error:|\|\| true", text, re.MULTILINE)
+
+
+def test_wheel_build_stages_the_worker_into_cibuildwheels_source_copy() -> None:
+    project = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    mise = (ROOT / "mise.toml").read_text(encoding="utf-8")
+    task = mise.split('[tasks."package:wheel"]', maxsplit=1)[1]
+
+    assert 'build-frontend = "pip"' in project
+    assert "staged_worker=python/src/population_circles/_native/popcircles" in task
+    assert task.index('cp "$worker" "$staged_worker"') < task.index("cibuildwheel")
+    assert 'export CIBW_ENVIRONMENT="POPCIRCLES_WORKER_SHA256=$worker_sha256"' in task
 
 
 def test_the_smoke_dispatches_the_workflow_this_script_watches() -> None:

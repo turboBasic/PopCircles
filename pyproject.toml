@@ -46,6 +46,7 @@ ci = ["cibuildwheel==4.4.0"]
 
 [tool.cibuildwheel]
 build = "cp314-*"
+build-frontend = "pip"
 
 [tool.cibuildwheel.macos]
 archs = ["arm64"]
