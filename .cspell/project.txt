@@ -288,6 +288,7 @@ COASTL
 codegen
 gpgsign
 keygen
+musllinux
 nextest
 nojekyll
 NOSYSTEM

@@ -53,6 +53,7 @@ archs = ["arm64"]
 
 [tool.cibuildwheel.linux]
 archs = ["x86_64"]
+skip = "*-musllinux_*"
 manylinux-x86_64-image = "quay.io/pypa/manylinux_2_28_x86_64@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e"
 repair-wheel-command = "auditwheel repair --plat manylinux_2_28_x86_64 --wheel-dir {dest_dir} {wheel}"
 

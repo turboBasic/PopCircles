@@ -64,6 +64,7 @@ def test_wheel_build_stages_the_worker_into_cibuildwheels_source_copy() -> None:
     task = mise.split('[tasks."package:wheel"]', maxsplit=1)[1]
 
     assert 'build-frontend = "pip"' in project
+    assert 'skip = "*-musllinux_*"' in project
     assert "staged_worker=python/src/population_circles/_native/popcircles" in task
     assert task.index('cp "$worker" "$staged_worker"') < task.index("cibuildwheel")
     assert 'export CIBW_ENVIRONMENT="POPCIRCLES_WORKER_SHA256=$worker_sha256"' in task
