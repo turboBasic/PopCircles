@@ -45,6 +45,15 @@ def test_complete_archives_use_the_documented_native_build_floors() -> None:
     assert "cp build/target/release/popcircles " in build
     assert 'tar -xzf "build/release-artifacts/popcircles-$TRIPLE.tar.gz"' in build
     assert "build/extracted-release/bin/popcircles --version" in build
+    wheel_worker_steps = [
+        "name: Build the release worker at the platform floor",
+        "name: Build the CPython 3.14 platform wheel",
+        "--archive-worker build/target/release/popcircles",
+        "name: Name and upload the verified wheel worker",
+        '--wheel-evidence "build/wheel-evidence/$TRIPLE.json"',
+    ]
+    positions = [build.index(step) for step in wheel_worker_steps]
+    assert positions == sorted(positions)
     assert not re.search(r"^\s*if:|continue-on-error:|\|\| true", text, re.MULTILINE)
 
 

@@ -34,46 +34,7 @@ jobs:
 
       # No cargo cache: this artifact is downloaded and run by someone who cannot inspect what produced
       # it, so the full compile is worth not having to reason about what a restored `target` contributed.
-      - name: Compile the release binary
-        run: mise run build
-
-      - name: Name the binary by its target triple, with its checksum beside it
-        env:
-          TRIPLE: ${{ matrix.triple }}
-        run: |
-          set -euo pipefail
-          mkdir -p build/components
-          cp build/target/release/popcircles "build/components/popcircles-$TRIPLE"
-          cd build/components
-          # sha256sum on the Linux runner, shasum on macOS, which ships no sha256sum.
-          if command -v sha256sum > /dev/null 2>&1; then
-            sha256sum "popcircles-$TRIPLE" > "popcircles-$TRIPLE.sha256"
-          else
-            shasum -a 256 "popcircles-$TRIPLE" > "popcircles-$TRIPLE.sha256"
-          fi
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: popcircles-${{ matrix.triple }}
-          path: |
-            build/components/popcircles-${{ matrix.triple }}
-            build/components/popcircles-${{ matrix.triple }}.sha256
-          # A leg that built nothing must not reach publish as an empty upload.
-          if-no-files-found: error
-
-      - name: Build the private Python runtime
-        run: mise run package:python
-
-      # The binary from the step above is reused, not compiled again: this task's build dependency is for local runs.
-      - name: Smoke-test relocated coverage and rendering
-        run: mise run --skip-deps smoke:python-runtime
-
-      - name: Run without a system Python on PATH
-        run: |
-          mkdir -p build/empty-path
-          env -i PATH="$PWD/build/empty-path" build/private-runtime/popcircles-python/popcircles-python --help
-
-      - name: Build the Linux wheel worker under glibc 2.28
+      - name: Build the release worker at the platform floor
         run: |
           set -euo pipefail
           if [ "$RUNNER_OS" = "Linux" ]; then
@@ -95,9 +56,24 @@ jobs:
                   | sh -s -- -y --default-toolchain 1.100.1
                 export PATH="$CARGO_HOME/bin:$PATH"
                 cargo build --locked --release -p popcircles-cli
+                mkdir -p build/target/release
                 cp build/wheel-target/release/popcircles build/target/release/popcircles
               '
+          else
+            mise run build
           fi
+
+      - name: Build the private Python runtime
+        run: mise run package:python
+
+      # The binary from the step above is reused, not compiled again: this task's build dependency is for local runs.
+      - name: Smoke-test relocated coverage and rendering
+        run: mise run --skip-deps smoke:python-runtime
+
+      - name: Run without a system Python on PATH
+        run: |
+          mkdir -p build/empty-path
+          env -i PATH="$PWD/build/empty-path" build/private-runtime/popcircles-python/popcircles-python --help
 
       - name: Build the CPython 3.14 platform wheel
         run: mise run package:wheel
@@ -109,8 +85,32 @@ jobs:
           uv run --locked python -m repo_tools.release.wheel \
             --wheel-dir build/wheels \
             --worker build/target/release/popcircles \
+            --archive-worker build/target/release/popcircles \
             --target "$TRIPLE" \
             --evidence "build/wheel-evidence/$TRIPLE.json"
+
+      - name: Name and upload the verified wheel worker
+        env:
+          TRIPLE: ${{ matrix.triple }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/components
+          cp build/target/release/popcircles "build/components/popcircles-$TRIPLE"
+          cd build/components
+          # sha256sum on the Linux runner, shasum on macOS, which ships no sha256sum.
+          if command -v sha256sum > /dev/null 2>&1; then
+            sha256sum "popcircles-$TRIPLE" > "popcircles-$TRIPLE.sha256"
+          else
+            shasum -a 256 "popcircles-$TRIPLE" > "popcircles-$TRIPLE.sha256"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: popcircles-${{ matrix.triple }}
+          path: |
+            build/components/popcircles-${{ matrix.triple }}
+            build/components/popcircles-${{ matrix.triple }}.sha256
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -149,6 +149,7 @@ jobs:
           uv run --locked python -m repo_tools.release.artifacts \
             --triple "$TRIPLE" \
             --input-directory build/components \
+            --wheel-evidence "build/wheel-evidence/$TRIPLE.json" \
             --support-root data \
             --output-directory build/release-artifacts
           mkdir -p build/release-assets

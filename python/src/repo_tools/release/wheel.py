@@ -228,10 +228,25 @@ def smoke_install(wheel: Path, target: str) -> None:
         refuse("installed wheel returned an invalid distance document")
 
 
+def stage_archive_worker(wheel: Path, destination: Path, expected_digest: str) -> str:
+    with zipfile.ZipFile(wheel) as archive:
+        worker = archive.read(WORKER_PATH)
+    worker_digest = digest(worker)
+    if worker_digest != expected_digest:
+        refuse("wheel worker changed after wheel inspection")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(worker)
+    destination.chmod(0o755)
+    if digest(destination.read_bytes()) != worker_digest:
+        refuse("staged archive worker differs from the wheel worker")
+    return worker_digest
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Verify and install-smoke one platform wheel.")
     parser.add_argument("--wheel-dir", type=Path, required=True)
     parser.add_argument("--worker", type=Path, required=True)
+    parser.add_argument("--archive-worker", type=Path, required=True)
     parser.add_argument("--target", choices=tuple(TARGETS), required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     args = parser.parse_args()
@@ -240,6 +255,9 @@ def main() -> int:
         refuse(f"expected one wheel in {args.wheel_dir}, found {len(wheels)}")
     evidence = inspect_wheel(wheels[0], args.worker, args.target)
     smoke_install(wheels[0], args.target)
+    evidence["archive_worker_sha256"] = stage_archive_worker(
+        wheels[0], args.archive_worker, str(evidence["worker_final_sha256"])
+    )
     args.evidence.parent.mkdir(parents=True, exist_ok=True)
     args.evidence.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(evidence, indent=2))

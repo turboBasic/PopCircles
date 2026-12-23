@@ -1,6 +1,7 @@
 import argparse
 import gzip
 import hashlib
+import json
 import posixpath
 import sys
 import tarfile
@@ -15,6 +16,7 @@ SUPPORT_FILES = (
     "registry.toml",
     "boundaries/coastline-1to110m.geojson",
 )
+SHA256_HEX_LENGTH = 64
 
 
 class ArtifactError(Exception):
@@ -64,6 +66,27 @@ def _verify_checksum(payload: Path, checksum: Path) -> None:
         refuse(f"malformed checksum for {payload.name}")
     if expected != digest(payload):
         refuse(f"checksum mismatch for {payload.name}")
+
+
+def wheel_worker_digest(evidence: Path) -> str:
+    try:
+        metadata = json.loads(evidence.read_text(encoding="utf-8"))
+        wheel_digest = metadata["worker_final_sha256"]
+        archive_digest = metadata["archive_worker_sha256"]
+    except OSError, ValueError, KeyError, TypeError:
+        refuse("wheel evidence has no final and archive worker digests")
+    if any(
+        not isinstance(value, str) or len(value) != SHA256_HEX_LENGTH
+        for value in (wheel_digest, archive_digest)
+    ) or any(
+        character not in "0123456789abcdef"
+        for value in (wheel_digest, archive_digest)
+        for character in value
+    ):
+        refuse("wheel evidence has an invalid worker digest")
+    if wheel_digest != archive_digest:
+        refuse("wheel evidence worker and archive worker digests differ")
+    return archive_digest
 
 
 def _validate_runtime(archive: tarfile.TarFile) -> list[tarfile.TarInfo]:
@@ -138,13 +161,21 @@ def _write_archive(prefix: Path, output: Path) -> None:
             _add_file(archive, path, path.relative_to(prefix).as_posix())
 
 
-def assemble(directory: Path, support_root: Path, output_directory: Path, triple: str) -> Path:
+def assemble(
+    directory: Path,
+    support_root: Path,
+    output_directory: Path,
+    triple: str,
+    wheel_worker_sha256: str,
+) -> Path:
     files = _inputs(directory, triple)
     binary = files[f"popcircles-{triple}"]
     runtime_name = f"popcircles-python-{triple}.tar.gz"
     runtime = files[runtime_name]
     _verify_checksum(binary, files[f"{binary.name}.sha256"])
     _verify_checksum(runtime, files[f"{runtime_name}.sha256"])
+    if digest(binary) != wheel_worker_sha256:
+        refuse("archive worker differs from the verified wheel worker")
 
     output_directory.mkdir(parents=True, exist_ok=True)
     name = f"popcircles-{triple}.tar.gz"
@@ -175,12 +206,17 @@ def main(arguments: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Assemble a complete PopCircles release archive")
     parser.add_argument("--triple", required=True, choices=TRIPLES)
     parser.add_argument("--input-directory", required=True, type=Path)
+    parser.add_argument("--wheel-evidence", required=True, type=Path)
     parser.add_argument("--support-root", required=True, type=Path)
     parser.add_argument("--output-directory", required=True, type=Path)
     args = parser.parse_args(arguments)
     try:
         output = assemble(
-            args.input_directory, args.support_root, args.output_directory, args.triple
+            args.input_directory,
+            args.support_root,
+            args.output_directory,
+            args.triple,
+            wheel_worker_digest(args.wheel_evidence),
         )
     except (ArtifactError, OSError, tarfile.TarError) as error:
         print(str(error), file=sys.stderr)
