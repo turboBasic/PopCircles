@@ -234,6 +234,8 @@ def stage_archive_worker(wheel: Path, destination: Path, expected_digest: str) -
     worker_digest = digest(worker)
     if worker_digest != expected_digest:
         refuse("wheel worker changed after wheel inspection")
+    if destination.is_file() and digest(destination.read_bytes()) == worker_digest:
+        return worker_digest
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(worker)
     destination.chmod(0o755)
