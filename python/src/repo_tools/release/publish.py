@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -149,7 +150,7 @@ def checked(*arguments: str) -> str:
     return result.stdout.strip()
 
 
-def workspace_version() -> str:
+def workspace_versions() -> tuple[str, str]:
     phase("preflight workspace metadata")
     metadata = TypeAdapter(dict[str, object]).validate_json(
         checked("cargo", "metadata", "--format-version", "1", "--no-deps")
@@ -162,7 +163,20 @@ def workspace_version() -> str:
     ]
     if len(versions) != 1 or not isinstance(versions[0], str):
         refuse("cargo metadata did not identify exactly one popcircles-cli version")
-    return versions[0]
+    project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    python_version = project.get("version")
+    if not isinstance(python_version, str):
+        refuse("pyproject.toml does not identify exactly one Python project version")
+    return versions[0], python_version
+
+
+def validate_release_versions(rust_version: str, python_version: str, tag: str) -> None:
+    if rust_version != python_version:
+        refuse(
+            f"Cargo version {rust_version} does not match Python project version {python_version}"
+        )
+    if tag != rust_version:
+        refuse(f"tag v{tag} does not match workspace version {rust_version}")
 
 
 def require_clean_main(stage: str) -> str:
@@ -229,9 +243,8 @@ def preflight(tag: str, notes_file: Path, verified_email: str, key_item: str) ->
     agent = os.environ.get("SSH_AUTH_SOCK")
     if not agent or not Path(agent).is_socket():
         refuse("SSH_AUTH_SOCK must name the configured 1Password signing-agent socket")
-    version = workspace_version()
-    if match.group("version") != version:
-        refuse(f"tag {tag} does not match workspace version {version}")
+    rust_version, python_version = workspace_versions()
+    validate_release_versions(rust_version, python_version, match.group("version"))
     commit = require_clean_main("preflight")
     require_no_tag(tag, "preflight")
     phase("preflight GitHub release lookup")

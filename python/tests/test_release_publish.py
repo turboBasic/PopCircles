@@ -539,6 +539,10 @@ def listed_run_payload(*, tag: str = "v0.4.0", sha: str = COMMIT) -> dict[str, o
 def preflight_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[list[tuple[str, ...]], Path]:
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\nname = "popcircles"\nversion = "{VERSION}"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(rp, "REPO_ROOT", tmp_path)
     notes = tmp_path / "notes.md"
     notes.write_text("Compatibility notes\n", encoding="utf-8")
     monkeypatch.setenv("SSH_AUTH_SOCK", str(tmp_path / "agent.sock"))
@@ -624,6 +628,15 @@ def test_version_mismatch_is_refused_before_git_or_release_lookup(
     with pytest.raises(rp.ReleasePublishError, match="does not match workspace version"):
         rp.preflight("v0.5.0", notes, "maintainer@example.test", "SSH key")
     assert calls == [("cargo", "metadata", "--format-version", "1", "--no-deps")]
+
+
+def test_release_version_gate_rejects_rust_python_and_tag_mismatch() -> None:
+    with pytest.raises(rp.ReleasePublishError, match=r"Cargo version 0.4.0 does not match Python"):
+        rp.validate_release_versions("0.4.0", "0.4.3", "0.4.4")
+    with pytest.raises(
+        rp.ReleasePublishError, match=r"tag v0.4.4 does not match workspace version"
+    ):
+        rp.validate_release_versions("0.4.0", "0.4.0", "0.4.4")
 
 
 def test_stale_origin_main_tracking_ref_is_refused(

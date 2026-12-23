@@ -29,6 +29,9 @@ jobs:
 
       - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
 
+      - name: Verify clean CPython runtime dependencies from wheels
+        run: mise run verify:python-wheels
+
       # No cargo cache: this artifact is downloaded and run by someone who cannot inspect what produced
       # it, so the full compile is worth not having to reason about what a restored `target` contributed.
       - name: Compile the release binary

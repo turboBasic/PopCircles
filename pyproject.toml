@@ -1,8 +1,8 @@
 [project]
-name = "popcircles-tools"
-version = "0.0.0"
-description = "Data preparation and map rendering tooling for PopCircles"
-requires-python = ">=3.14"
+name = "popcircles"
+version = "0.4.2"
+description = "Population circles on the globe"
+requires-python = ">=3.14,<3.15"
 dependencies = [
   "matplotlib>=3.11.1",
   "pydantic>=2.13.4",
@@ -17,21 +17,22 @@ Repository = "https://github.com/turboBasic/PopCircles"
 # One entry point gives hooks, tasks and maintainers the same nested command surface.
 [project.scripts]
 popcircles = "population_circles.presentation.installed_cli:main"
-repo-tools = "repo_tools.cli:app"
 visualizer = "population_circles.presentation.cli:app"
 
 [build-system]
 requires = ["uv_build>=0.12,<0.14"]
 build-backend = "uv_build"
 
-# Two packages in one project: uv_build takes `module-name` as a list, so both land in one wheel and
-# one editable install rather than each needing a project of its own.
 [tool.uv.build-backend]
 module-root = "python/src"
-module-name = ["population_circles", "repo_tools"]
+module-name = "population_circles"
+
+[tool.uv.sources]
+popcircles-repo-tools = { path = "python/src", editable = true }
 
 [dependency-groups]
 dev = [
+  "popcircles-repo-tools",
   "pyinstaller>=6.22.3",
   "pyright>=1.1.407",
   "pytest>=9.0.2",
@@ -39,7 +40,6 @@ dev = [
   "types-rasterio>=1.5.2.20261029",
   "resvg-py>=0.5.0",
   "ruff>=0.16.2",
-  "typer>=0.20.0",
 ]
 
 [tool.ruff]

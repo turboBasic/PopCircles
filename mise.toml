@@ -15,7 +15,7 @@ node = "26.15.1"
 opencode = "2.5.1"
 "pipx:lizard" = "1.26.1"
 prek = "0.6.1"
-python = "3.15.3"
+python = "3.14.11"
 # clippy and rustfmt are named explicitly because CI's default profile omits them; rust-src
 # gives rust-analyzer the standard library sources for the same pinned toolchain.
 rust = { version = "1.100.1", components = ["clippy", "rustfmt", "rust-src"] }
@@ -40,7 +40,7 @@ run = [
 description = "Fetch the Rust and Python dependencies"
 run = [
   "cargo fetch",
-  "uv sync --locked",
+  "uv sync --locked --python 3.14.11",
 ]
 
 [tasks."deps:frontend"]
@@ -70,6 +70,15 @@ run = "cargo run --release -p popcircles-cli --"
 [tasks.build]
 description = "Build the release binary from the committed lock, at build/target/release/popcircles"
 run = "cargo build --release --locked -p popcircles-cli"
+
+[tasks."verify:python-wheels"]
+description = "Verify the locked Python runtime dependencies install from wheels on CPython 3.14.11"
+env = { UV_PROJECT_ENVIRONMENT = "build/python-wheel-venv" }
+run = [
+  "uv venv --clear --python 3.14.11 build/python-wheel-venv",
+  "uv sync --locked --python 3.14.11 --no-dev --no-build --no-install-project",
+  "build/python-wheel-venv/bin/python -c 'import importlib.util, platform, sys; assert platform.python_version() == \"3.14.11\", sys.version; assert importlib.util.find_spec(\"repo_tools\") is None; import matplotlib, pydantic, pyproj, rasterio, shapely; print(sys.executable, platform.python_version())'",
+]
 
 [tasks."package:python"]
 description = "Build the private Python runtime in build/private-runtime"
