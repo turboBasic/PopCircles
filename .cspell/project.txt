@@ -28,6 +28,7 @@ imshow
 iostat
 ismath
 jactionlint
+libexpat
 lipo
 loadgroup
 machdep

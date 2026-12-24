@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from repo_tools import private_runtime_smoke
 from repo_tools.release import standalone
 
 
@@ -45,3 +46,36 @@ def test_candidate_requires_the_exact_wheel_that_passed_verification(tmp_path: P
         standalone.package(native_target, wheel_directory, evidence, tmp_path / "baseline.tar.gz")
 
     assert hashlib.sha256(wheel.read_bytes()).hexdigest() != "0" * 64
+
+
+def test_linux_candidate_smoke_uses_host_expat_without_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commands: list[list[str]] = []
+
+    def capture(command: list[str], **_: object) -> None:
+        commands.append(command)
+
+    def find_docker(_: str) -> str:
+        return "/usr/bin/docker"
+
+    monkeypatch.setattr("repo_tools.private_runtime_smoke.platform.system", lambda: "Linux")
+    monkeypatch.setattr("repo_tools.private_runtime_smoke.shutil.which", find_docker)
+    monkeypatch.setattr("repo_tools.private_runtime_smoke.subprocess.run", capture)
+    executable = tmp_path / "bin/popcircles"
+    executable.parent.mkdir()
+    executable.touch()
+
+    private_runtime_smoke.run_frozen(
+        [str(executable), "--version"],
+        profile=tmp_path / "deny network.sb",
+        root=tmp_path,
+        environment={},
+    )
+
+    smoke_command = commands[1]
+    assert "--network=none" in smoke_command
+    assert (
+        "/usr/lib/x86_64-linux-gnu/libexpat.so.1:/usr/lib/x86_64-linux-gnu/libexpat.so.1:ro"
+        in smoke_command
+    )

@@ -120,6 +120,9 @@ def run_frozen(
                 f"{os.getuid()}:{os.getgid()}",
                 "--volume",
                 f"{root}:/smoke:rw",
+                # Match Ubuntu 24.04's host-provided expat package in the slim smoke image.
+                "--volume",
+                "/usr/lib/x86_64-linux-gnu/libexpat.so.1:/usr/lib/x86_64-linux-gnu/libexpat.so.1:ro",
                 "--workdir",
                 container_working_directory.as_posix(),
                 *forwarded_environment,
