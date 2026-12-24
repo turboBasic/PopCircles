@@ -262,3 +262,39 @@ def test_candidate_homebrew_formula_preserves_rpath_like_release_formula(tmp_pat
 
     assert "  preserve_rpath\n" in candidate_formula
     assert "  preserve_rpath\n" in release_formula
+
+
+@pytest.mark.parametrize("archive_mode", ["legacy", "candidate"])
+def test_archive_cli_dispatches_legacy_or_candidate_smoke(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, archive_mode: str
+) -> None:
+    candidate = archive_mode == "candidate"
+    archive = tmp_path / "archive.tar.gz"
+    evidence = tmp_path / "candidate.json"
+    calls: list[tuple[str, Path, Path | None, Path | None]] = []
+
+    def legacy(path: Path) -> None:
+        calls.append(("legacy", path, None, None))
+
+    def candidate_smoke(
+        path: Path, archive_evidence: Path | None = None, wheel_evidence: Path | None = None
+    ) -> None:
+        calls.append(("candidate", path, archive_evidence, wheel_evidence))
+
+    arguments = ["private-runtime-smoke", "--archive", str(archive)]
+    if candidate:
+        arguments.extend(["--archive-evidence", str(evidence)])
+    monkeypatch.setattr("sys.argv", arguments)
+    monkeypatch.setattr(private_runtime_smoke, "_smoke_release_archive", legacy)
+    monkeypatch.setattr(private_runtime_smoke, "smoke_candidate_archive", candidate_smoke)
+
+    private_runtime_smoke.main()
+
+    assert calls == [
+        (
+            "candidate" if candidate else "legacy",
+            archive,
+            evidence if candidate else None,
+            None,
+        )
+    ]
