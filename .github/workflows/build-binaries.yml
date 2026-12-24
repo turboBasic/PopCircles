@@ -2,6 +2,10 @@ name: 🧩 build-binaries
 
 on:
   workflow_call:
+    inputs:
+      standalone_candidate:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -170,6 +174,27 @@ jobs:
           build/extracted-release/bin/popcircles --version
           uv run --locked python -m repo_tools.private_runtime_smoke \
             --archive "build/release-artifacts/popcircles-$TRIPLE.tar.gz"
+
+      - name: Build the standalone archive candidate from the verified wheel
+        if: inputs.standalone_candidate
+        env:
+          TRIPLE: ${{ matrix.triple }}
+        run: |
+          wheel_evidence="build/wheel-evidence/$TRIPLE.json"
+          mise run package:standalone-candidate -- \
+            --triple "$TRIPLE" \
+            --wheel-directory build/wheels \
+            --evidence "$wheel_evidence" \
+            --baseline-archive "build/release-artifacts/popcircles-$TRIPLE.tar.gz"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.standalone_candidate
+        with:
+          name: popcircles-standalone-candidate-${{ matrix.triple }}
+          path: |
+            build/standalone/${{ matrix.triple }}/popcircles-candidate-${{ matrix.triple }}.tar.gz
+            build/standalone/${{ matrix.triple }}/popcircles-candidate-${{ matrix.triple }}.json
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -112,6 +112,10 @@ description = "Build the private Python runtime in build/private-runtime"
 depends = ["deps"]
 run = "uv run --locked python -m repo_tools.private_runtime_packaging"
 
+[tasks."package:standalone-candidate"]
+description = "Build the pinned standalone archive candidate from the verified wheel"
+run = "uv run --locked python -m repo_tools.release.standalone"
+
 [tasks."smoke:python-runtime"]
 description = "Verify the relocated private Python runtime on the current target"
 depends = ["build"]

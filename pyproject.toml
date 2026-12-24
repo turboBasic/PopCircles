@@ -119,6 +119,10 @@ ignore = [
   "S603", # inspect fixed native tools and execute the locally built worker with fixed arguments
   "S607", # native tools are fixed names provided by the target runner's toolchain
 ]
+"python/src/repo_tools/release/standalone.py" = [
+  "S603", # execute the pinned interpreter and final wheel or fixed CLI smoke arguments
+  "S607", # invoke the uv executable provided by the pinned runner environment
+]
 "wheel_build.py" = [
   "S603", # execute the locally built release worker with fixed arguments
 ]

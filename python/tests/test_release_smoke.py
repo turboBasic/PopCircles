@@ -55,7 +55,11 @@ def test_complete_archives_use_the_documented_native_build_floors() -> None:
     ]
     positions = [build.index(step) for step in wheel_worker_steps]
     assert positions == sorted(positions)
-    assert not re.search(r"^\s*if:|continue-on-error:|\|\| true", text, re.MULTILINE)
+    assert re.findall(r"^\s*if: (.+)$", text, re.MULTILINE) == [
+        "inputs.standalone_candidate",
+        "inputs.standalone_candidate",
+    ]
+    assert not re.search(r"continue-on-error:|\|\| true", text)
 
 
 def test_wheel_build_stages_the_worker_into_cibuildwheels_source_copy() -> None:
@@ -271,3 +275,14 @@ def test_the_attester_is_the_release_workflow_itself() -> None:
     )
     attest = jobs_of(workflow("release.yml"))["attest"]
     assert "uses:" not in attest.split("    steps:\n")[0]
+
+
+def test_standalone_candidate_is_opt_in_for_release_smoke_only() -> None:
+    build = workflow("build-binaries.yml")
+    smoke = workflow("release-smoke.yml")
+    release = workflow("release.yml")
+
+    assert "standalone_candidate:" in build
+    assert "if: inputs.standalone_candidate" in build
+    assert "standalone_candidate: true" in smoke
+    assert "standalone_candidate:" not in release

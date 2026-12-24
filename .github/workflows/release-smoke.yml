@@ -12,3 +12,5 @@ permissions:
 jobs:
   build:
     uses: ./.github/workflows/build-binaries.yml
+    with:
+      standalone_candidate: true
