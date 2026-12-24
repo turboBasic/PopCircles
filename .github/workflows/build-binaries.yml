@@ -194,8 +194,9 @@ jobs:
           POPCIRCLES_SKIP_HOMEBREW_SMOKE: "1"
         run: |
           set -euo pipefail
-          mapfile -t wheels < <(find build/wheels -maxdepth 1 -type f -name '*.whl' -print)
+          wheels=(build/wheels/*.whl)
           test "${#wheels[@]}" -eq 1
+          test -f "${wheels[0]}"
           mise run --skip-deps smoke:python-runtime -- \
             --wheel "${wheels[0]}" \
             --wheel-evidence "build/wheel-evidence/$TRIPLE.json" \

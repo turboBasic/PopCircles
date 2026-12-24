@@ -65,6 +65,8 @@ def test_complete_archives_use_the_documented_native_build_floors() -> None:
     candidate_smoke = build.split("name: Smoke-test the exact wheel and standalone candidate", 1)[1]
     assert "mise run --skip-deps smoke:python-runtime" in candidate_smoke
     assert 'POPCIRCLES_SKIP_HOMEBREW_SMOKE: "1"' in candidate_smoke
+    assert "wheels=(build/wheels/*.whl)" in candidate_smoke
+    assert 'test -f "${wheels[0]}"' in candidate_smoke
     assert '--wheel "${wheels[0]}"' in candidate_smoke
     assert '--wheel-evidence "build/wheel-evidence/$TRIPLE.json"' in candidate_smoke
     assert (
