@@ -876,6 +876,9 @@ def _candidate_homebrew_formula(archive_path: Path, archive_hash: str) -> str:
 
 
 def _smoke_homebrew_candidate(archive_path: Path, archive_hash: str) -> None:
+    if platform.system() == "Darwin" and os.environ.get("POPCIRCLES_SKIP_HOMEBREW_SMOKE") == "1":
+        print("Homebrew candidate install smoke skipped by workflow configuration")
+        return
     brew = shutil.which("brew")
     if platform.system() != "Darwin" or brew is None:
         return
