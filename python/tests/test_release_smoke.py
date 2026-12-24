@@ -38,6 +38,8 @@ def test_complete_archives_use_the_documented_native_build_floors() -> None:
         "mise run package:python",
         "mise run --skip-deps smoke:python-runtime",
         "uv run --locked python -m repo_tools.release.artifacts",
+        "name: Build the standalone archive candidate from the verified wheel",
+        "name: Smoke-test the exact wheel and standalone candidate",
         "name: popcircles-final-${{ matrix.triple }}",
     ]
     assert build.count("mise run build") == 1
@@ -58,7 +60,20 @@ def test_complete_archives_use_the_documented_native_build_floors() -> None:
     assert re.findall(r"^\s*if: (.+)$", text, re.MULTILINE) == [
         "inputs.standalone_candidate",
         "inputs.standalone_candidate",
+        "inputs.standalone_candidate",
     ]
+    candidate_smoke = build.split("name: Smoke-test the exact wheel and standalone candidate", 1)[1]
+    assert "mise run --skip-deps smoke:python-runtime" in candidate_smoke
+    assert '--wheel "${wheels[0]}"' in candidate_smoke
+    assert '--wheel-evidence "build/wheel-evidence/$TRIPLE.json"' in candidate_smoke
+    assert (
+        '--archive "build/standalone/$TRIPLE/popcircles-candidate-$TRIPLE.tar.gz"'
+        in candidate_smoke
+    )
+    assert (
+        '--archive-evidence "build/standalone/$TRIPLE/popcircles-candidate-$TRIPLE.json"'
+        in candidate_smoke
+    )
     assert not re.search(r"continue-on-error:|\|\| true", text)
 
 

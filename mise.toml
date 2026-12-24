@@ -117,7 +117,7 @@ description = "Build the pinned standalone archive candidate from the verified w
 run = "uv run --locked python -m repo_tools.release.standalone"
 
 [tasks."smoke:python-runtime"]
-description = "Verify the relocated private Python runtime on the current target"
+description = "Verify the private runtime, or exact wheel and archive candidates when supplied"
 depends = ["build"]
 run = "uv run --locked python -m repo_tools.private_runtime_smoke"
 

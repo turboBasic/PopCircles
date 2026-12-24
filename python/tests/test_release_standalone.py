@@ -1,12 +1,16 @@
+# pyright: reportPrivateUsage=false
+
 import hashlib
 import json
 import platform
+import subprocess
 from pathlib import Path
+from typing import Never
 
 import pytest
 
 from repo_tools import private_runtime_smoke
-from repo_tools.release import standalone
+from repo_tools.release import homebrew, standalone
 
 
 def test_pbs_pins_both_documented_native_targets() -> None:
@@ -79,3 +83,182 @@ def test_linux_candidate_smoke_uses_host_expat_without_network(
         "/usr/lib/x86_64-linux-gnu/libexpat.so.1:/usr/lib/x86_64-linux-gnu/libexpat.so.1:ro"
         in smoke_command
     )
+
+
+def test_candidate_prefix_snapshot_tracks_bytes_modes_and_inventory(tmp_path: Path) -> None:
+    prefix = tmp_path / "prefix"
+    prefix.mkdir()
+    resource = prefix / "resource"
+    resource.write_bytes(b"first")
+    before = private_runtime_smoke.prefix_snapshot(prefix)
+
+    resource.write_bytes(b"second")
+    after_content_change = private_runtime_smoke.prefix_snapshot(prefix)
+    assert before != after_content_change
+
+    private_runtime_smoke.make_prefix_read_only(prefix)
+    read_only = private_runtime_smoke.prefix_snapshot(prefix)
+    assert read_only != after_content_change
+    assert not resource.stat().st_mode & 0o222
+
+
+@pytest.mark.parametrize("formula_state", ["installed", "absent"])
+def test_homebrew_cleanup_uninstalls_and_checks_before_untap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, formula_state: str
+) -> None:
+    installed = formula_state == "installed"
+    tap_root = tmp_path / "temporary tap"
+    tap_root.mkdir()
+    formula_installed = installed
+    operations: list[str] = []
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        nonlocal formula_installed
+        operation = command[1]
+        operations.append(operation)
+        if operation == "uninstall":
+            formula_installed = False
+            return subprocess.CompletedProcess(command, 0 if installed else 1)
+        if operation == "list":
+            return subprocess.CompletedProcess(command, 0 if formula_installed else 1)
+        if operation == "untap":
+            assert not formula_installed
+            tap_root.rmdir()
+            return subprocess.CompletedProcess(command, 0)
+        pytest.fail(f"unexpected Homebrew operation: {command}")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    private_runtime_smoke._cleanup_homebrew_candidate(  # noqa: SLF001 — exercise required cleanup ordering
+        "/opt/homebrew/bin/brew",
+        "codex/popcircles-smoke-test/popcircles-candidate",
+        "codex/popcircles-smoke-test",
+        tap_root,
+        {},
+    )
+
+    assert operations == ["uninstall", "list", "untap"]
+    assert not tap_root.exists()
+
+
+def test_smoke_release_packages_runs_exact_wheel_then_archive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wheel = tmp_path / "popcircles.whl"
+    wheel.write_bytes(b"exact final wheel")
+    wheel_evidence = tmp_path / "wheel-evidence.json"
+    wheel_evidence.write_text(
+        json.dumps(
+            {
+                "target": "aarch64-apple-darwin",
+                "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+            }
+        ),
+        encoding="utf-8",
+    )
+    archive = tmp_path / "candidate.tar.gz"
+    archive.write_bytes(b"exact candidate archive")
+    archive_evidence = tmp_path / "candidate.json"
+    archive_evidence.write_text("{}", encoding="utf-8")
+    calls: list[tuple[str, object]] = []
+
+    def smoke_install(path: Path, target: str) -> None:
+        calls.append(("wheel", (path, target)))
+
+    def smoke_archive(path: Path, evidence: Path, verified_wheel: Path) -> None:
+        calls.append(("archive", (path, evidence, verified_wheel)))
+
+    monkeypatch.setattr("repo_tools.release.wheel.smoke_install", smoke_install)
+    monkeypatch.setattr(private_runtime_smoke, "smoke_candidate_archive", smoke_archive)
+
+    private_runtime_smoke.smoke_release_packages(wheel, wheel_evidence, archive, archive_evidence)
+
+    assert calls == [
+        ("wheel", (wheel.resolve(), "aarch64-apple-darwin")),
+        ("archive", (archive, archive_evidence, wheel_evidence.resolve())),
+    ]
+
+
+def test_smoke_release_packages_rejects_wheel_evidence_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wheel = tmp_path / "popcircles.whl"
+    wheel.write_bytes(b"wheel bytes")
+    wheel_evidence = tmp_path / "wheel-evidence.json"
+    wheel_evidence.write_text(
+        json.dumps({"target": "aarch64-apple-darwin", "wheel_sha256": "0" * 64}),
+        encoding="utf-8",
+    )
+
+    def reject_smoke_install(*_: object, **__: object) -> Never:
+        pytest.fail("mismatched wheel must not run")
+
+    monkeypatch.setattr("repo_tools.release.wheel.smoke_install", reject_smoke_install)
+
+    with pytest.raises(RuntimeError, match="differs from its verified wheel evidence"):
+        private_runtime_smoke.smoke_release_packages(
+            wheel, wheel_evidence, tmp_path / "candidate.tar.gz", tmp_path / "candidate.json"
+        )
+
+
+def test_macos_dylib_ids_use_rpath_and_keep_loader_relative_dependencies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    site_packages = tmp_path / "libexec/python/lib/python3.14/site-packages"
+    dylib = site_packages / "rasterio/.dylibs/libgif.7.2.0.dylib"
+    dylib.parent.mkdir(parents=True)
+    pbs_dylib = site_packages.parents[2] / "lib/libitcl4.3.9.dylib"
+    pbs_dylib.parent.mkdir(parents=True, exist_ok=True)
+    dylib.touch()
+    pbs_dylib.touch()
+    original = "/DLC/rasterio/.dylibs/libgif.7.2.0.dylib"
+    original_pbs = pbs_dylib.name
+    replacements = {
+        str(dylib): "@rpath/libgif.7.2.0.dylib",
+        str(pbs_dylib): "@rpath/libitcl4.3.9.dylib",
+    }
+    dependency = "@loader_path/libgif.7.2.0.dylib"
+    current_ids = {str(dylib): original, str(pbs_dylib): original_pbs}
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        if command[:2] == ["otool", "-D"]:
+            path = command[2]
+            return subprocess.CompletedProcess(command, 0, f"{path}:\n{current_ids[path]}\n", "")
+        if command[0] == "install_name_tool":
+            current_ids[command[3]] = command[2]
+        if command[0] == "otool" and command[1] == "-L":
+            return subprocess.CompletedProcess(
+                command,
+                0,
+                f"{command[2]}:\n\t{current_ids[command[2]]}\n\t{dependency}\n",
+                "",
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    standalone._relocate_macos_dylib_ids(  # noqa: SLF001 — test the Mach-O rewrite
+        site_packages
+    )
+
+    assert current_ids == replacements
+    assert [command for command in commands if command[0] == "install_name_tool"] == [
+        ["install_name_tool", "-id", replacements[str(pbs_dylib)], str(pbs_dylib)],
+        ["install_name_tool", "-id", replacements[str(dylib)], str(dylib)],
+    ]
+    assert all(
+        command[:4] == ["codesign", "--force", "--sign", "-"]
+        for command in commands
+        if command[0] == "codesign"
+    )
+    assert not any(command[:2] == ["install_name_tool", "-change"] for command in commands)
+
+
+def test_candidate_homebrew_formula_preserves_rpath_like_release_formula(tmp_path: Path) -> None:
+    candidate_formula = private_runtime_smoke._candidate_homebrew_formula(  # noqa: SLF001
+        tmp_path / "candidate.tar.gz", "a" * 64
+    )
+    release_formula = homebrew.formula("0.4.2", "a" * 64, "b" * 64)
+
+    assert "  preserve_rpath\n" in candidate_formula
+    assert "  preserve_rpath\n" in release_formula

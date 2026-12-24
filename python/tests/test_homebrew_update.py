@@ -92,6 +92,7 @@ def test_published_release_stages_reproducible_formula(
     assert path.read_text(encoding="utf-8") == first
     assert "/releases/download/v1.2.3/popcircles-aarch64-apple-darwin.tar.gz" in first
     assert "/releases/download/v1.2.3/popcircles-x86_64-unknown-linux-gnu.tar.gz" in first
+    assert "  preserve_rpath\n" in first
     assert path.stat().st_mode & 0o777 == FORMULA_MODE
     assert hashlib.sha256(b"popcircles-aarch64-apple-darwin.tar.gz").hexdigest() in first
     assert hashlib.sha256(b"popcircles-x86_64-unknown-linux-gnu.tar.gz").hexdigest() in first

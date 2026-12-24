@@ -29,6 +29,8 @@ iostat
 ismath
 jactionlint
 libexpat
+libgif
+libitcl
 lipo
 loadgroup
 machdep
@@ -56,6 +58,8 @@ shellcheck
 sigstore
 taplo
 turboBasic
+untap
+urandom
 ureq
 vite
 xdist

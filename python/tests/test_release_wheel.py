@@ -1,6 +1,10 @@
 import hashlib
+import platform
+import subprocess
 import zipfile
 from pathlib import Path
+
+import pytest
 
 from repo_tools.release import wheel
 
@@ -37,3 +41,33 @@ def test_keeps_an_already_matching_archive_worker_in_place(tmp_path: Path) -> No
     assert actual == expected
     assert destination.read_bytes() == payload
     assert destination.stat().st_mode & 0o222 == 0
+
+
+def test_macos_wheel_public_commands_use_network_isolated_smoke(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "pyproject.toml").write_text('[project]\nversion = "0.4.2"\n', encoding="utf-8")
+    monkeypatch.setattr(wheel, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    frozen_calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def fake_run_frozen(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        frozen_calls.append((command, kwargs))
+        output = "popcircles 0.4.2\n" if command[-1] == "--version" else '{"document":"distance"}'
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    monkeypatch.setattr(wheel, "run_frozen", fake_run_frozen)
+
+    def fake_subprocess_run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_subprocess_run)
+
+    wheel.smoke_install(tmp_path / "exact-wheel.whl", "aarch64-apple-darwin")
+
+    assert [call[0][1:] for call in frozen_calls] == [
+        ["--version"],
+        ["distance", "48", "11", "40", "-74"],
+    ]
+    assert all(call[1]["capture_output"] is True for call in frozen_calls)
+    assert all(call[1]["cwd"] == call[1]["root"] for call in frozen_calls)

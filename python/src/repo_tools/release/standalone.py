@@ -97,6 +97,38 @@ def _launcher(path: Path) -> None:
     path.chmod(0o755)
 
 
+def _relocate_macos_dylib_ids(site_packages: Path) -> None:
+    python_root = site_packages.parents[2]
+    for dylib in sorted(python_root.rglob("*.dylib")):
+        load_commands = subprocess.run(
+            ["otool", "-D", str(dylib)], check=True, capture_output=True, text=True
+        ).stdout.splitlines()
+        if not load_commands[1:]:
+            refuse(f"macOS wheel dylib has no install name: {dylib}")
+        install_name = load_commands[1].strip()
+        if install_name.startswith("@rpath/"):
+            continue
+        if install_name.startswith("/DLC/"):
+            packaged_path = (site_packages / install_name.removeprefix("/DLC/")).resolve()
+            if packaged_path != dylib.resolve():
+                refuse(f"macOS wheel dylib install name does not match its package path: {dylib}")
+        replacement = f"@rpath/{dylib.name}"
+        subprocess.run(["install_name_tool", "-id", replacement, str(dylib)], check=True)
+        subprocess.run(["codesign", "--force", "--sign", "-", str(dylib)], check=True)
+        verified = subprocess.run(
+            ["otool", "-D", str(dylib)], check=True, capture_output=True, text=True
+        ).stdout.splitlines()
+        if not verified[1:] or verified[1].strip() != replacement:
+            refuse(f"macOS wheel dylib install name repair did not stick: {dylib}")
+
+    for macho in (*python_root.rglob("*.dylib"), *python_root.rglob("*.so")):
+        load_commands = subprocess.run(
+            ["otool", "-L", str(macho)], check=True, capture_output=True, text=True
+        ).stdout
+        if "/DLC/" in load_commands:
+            refuse(f"macOS wheel contains an absolute /DLC library reference: {macho}")
+
+
 # One ordered build pipeline keeps wheel, worker, runtime and archive evidence in one scope.
 def package(  # noqa: C901, PLR0912, PLR0915
     triple: str, wheel_directory: Path, evidence_path: Path, baseline_archive: Path
@@ -191,6 +223,8 @@ def package(  # noqa: C901, PLR0912, PLR0915
         ],
         check=True,
     )
+    if platform.system() == "Darwin":
+        _relocate_macos_dylib_ids(staging / "libexec/python/lib/python3.14/site-packages")
     installed_workers = list((staging / "libexec").rglob("population_circles/_native/popcircles"))
     if (
         len(installed_workers) != 1

@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 import os
+import platform
 import re
 import subprocess
 import tempfile
@@ -12,6 +13,8 @@ import zipfile
 from email.parser import BytesParser
 from pathlib import Path
 from typing import Never
+
+from repo_tools.private_runtime_smoke import run_frozen
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 WORKER_PATH = "population_circles/_native/popcircles"
@@ -197,30 +200,40 @@ def smoke_install(wheel: Path, target: str) -> None:
         unrelated = Path(temporary)
         empty_path = unrelated / "empty-path"
         empty_path.mkdir()
+        data = unrelated / "data"
+        data.mkdir()
         env = {
             "PATH": str(empty_path),
             "HOME": str(unrelated),
-            "XDG_DATA_HOME": str(unrelated / "data"),
+            "XDG_DATA_HOME": str(data),
         }
         executable = environment / "bin" / "popcircles"
-        version = subprocess.run(
-            [executable, "--version"],
-            cwd=unrelated,
-            env=env,
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout.strip()
-        distance = json.loads(
-            subprocess.run(
-                [executable, "distance", "48", "11", "40", "-74"],
+
+        def public_output(arguments: list[str]) -> str:
+            command = [str(executable), *arguments]
+            if platform.system() == "Darwin":
+                result = run_frozen(
+                    command,
+                    profile=unrelated / "deny network.sb",
+                    root=unrelated,
+                    environment=env,
+                    cwd=unrelated,
+                    capture_output=True,
+                )
+                if result is None:
+                    refuse("network-isolated wheel smoke did not capture command output")
+                return result.stdout
+            return subprocess.run(
+                command,
                 cwd=unrelated,
                 env=env,
                 check=True,
                 capture_output=True,
                 text=True,
             ).stdout
-        )
+
+        version = public_output(["--version"]).strip()
+        distance = json.loads(public_output(["distance", "48", "11", "40", "-74"]))
     project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     if version != f"popcircles {project['version']}":
         refuse(f"installed wheel returned unexpected --version output: {version}")
