@@ -63,7 +63,7 @@ def _fail(message: str) -> NoReturn:
     raise RuntimeError(message)
 
 
-def _run_frozen(
+def run_frozen(
     command: list[str],
     *,
     profile: Path,
@@ -396,7 +396,7 @@ def _smoke_installed_rust_map(
     rust_output = root / "Rust rendered map.png"
     unrelated = root / "unrelated working directory"
     unrelated.mkdir()
-    _run_frozen(
+    run_frozen(
         [
             str(installed_cli),
             "--log-level",
@@ -760,7 +760,7 @@ def _smoke_saved_document(context: SmokeContext) -> None:
         "--data-root",
         str(context.data_root),
     ]
-    _run_frozen(
+    run_frozen(
         [arguments[0], "coverage", *arguments[1:]],
         profile=context.profile,
         root=context.root,
@@ -771,7 +771,7 @@ def _smoke_saved_document(context: SmokeContext) -> None:
     coverage = updated["result"].get("territory_share")
     if not isinstance(coverage, (int, float)) or coverage <= 0:
         _fail("saved-document coverage did not report positive fixture territory")
-    _run_frozen(
+    run_frozen(
         [arguments[0], "render", *arguments[1:], "--output", str(saved_map), "--no-coastlines"],
         profile=context.profile,
         root=context.root,
@@ -805,7 +805,7 @@ def _saved_fixture_document() -> dict[str, object]:
 
 
 def _smoke_installed_search(cli: Path, context: SmokeContext) -> tuple[float, Path, Path]:
-    _run_frozen(
+    run_frozen(
         [
             str(cli),
             "--log-level",
@@ -914,7 +914,7 @@ def main() -> None:
             "--data-root",
             str(data_root),
         ]
-        _run_frozen(
+        run_frozen(
             [*common[:1], "coverage", *common[1:]],
             profile=sandbox_profile,
             root=root,
@@ -924,7 +924,7 @@ def main() -> None:
         territory_share = updated["result"].get("territory_share")
         if not isinstance(territory_share, (float, int)) or territory_share <= 0:
             _fail("coverage smoke did not add a positive territory_share")
-        _run_frozen(
+        run_frozen(
             [*common[:1], "render", *common[1:], "--output", str(output), "--no-coastlines"],
             profile=sandbox_profile,
             root=root,

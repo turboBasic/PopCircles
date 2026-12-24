@@ -13,6 +13,7 @@ import zipfile
 from pathlib import Path
 from typing import Never
 
+from repo_tools.private_runtime_smoke import run_frozen
 from repo_tools.release.wheel import inspect_wheel_contents
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -251,16 +252,13 @@ def package(  # noqa: C901, PLR0912, PLR0915
         elapsed_ms = round((time.perf_counter() - started) * 1000, 2)
         if version != evidence["worker_version"]:
             refuse("candidate launcher returned an unexpected version from an unrelated cwd")
-        completed = subprocess.run(
-            [executable, "distance", "48", "11", "40", "-74"],
+        run_frozen(
+            [str(executable), "distance", "48", "11", "40", "-74"],
+            profile=extracted / "deny network.sb",
+            root=extracted,
+            environment=env,
             cwd=extracted,
-            env=env,
-            check=True,
-            capture_output=True,
-            text=True,
         )
-        if json.loads(completed.stdout).get("document") != "distance":
-            refuse("candidate launcher returned an invalid result from an unrelated cwd")
     with tarfile.open(archive_path, "r:gz") as source:
         members = source.getmembers()
         names = {member.name for member in members}
