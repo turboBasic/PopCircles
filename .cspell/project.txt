@@ -50,6 +50,7 @@ Purelib
 Pypa
 pyright
 pytest
+pythonhosted
 readelf
 resvg
 ruff
@@ -57,6 +58,7 @@ rustls
 shellcheck
 sigstore
 taplo
+testpypi
 turboBasic
 untap
 urandom
