@@ -441,7 +441,9 @@ def payload_bytes(triple: str) -> bytes:
     return f"binary-{triple}".encode()
 
 
-def write_candidates(directory: Path, *, version: str, commit: str, run_id: int) -> None:
+def write_candidate_inputs(
+    directory: Path, *, version: str, commit: str, run_id: int
+) -> rt.CandidateInputs:
     wheels = directory.parent / f"{directory.name}-wheel-input"
     candidates = directory.parent / f"{directory.name}-candidate-input"
     worker = "d" * 64
@@ -480,14 +482,32 @@ def write_candidates(directory: Path, *, version: str, commit: str, run_id: int)
             ),
             encoding="utf-8",
         )
-    rt.create_candidate_manifest(
-        rt.CandidateInputs(
-            directory,
-            wheels,
-            candidates,
-            rt.ReleaseIdentity(f"v{version}", commit, run_id),
-        )
+    return rt.CandidateInputs(
+        directory,
+        wheels,
+        candidates,
+        rt.ReleaseIdentity(f"v{version}", commit, run_id),
     )
+
+
+def write_candidates(directory: Path, *, version: str, commit: str, run_id: int) -> None:
+    rt.create_candidate_manifest(
+        write_candidate_inputs(directory, version=version, commit=commit, run_id=run_id)
+    )
+
+
+def test_candidate_manifest_creates_missing_output_directory(tmp_path: Path) -> None:
+    output = tmp_path / "dist"
+    inputs = write_candidate_inputs(output, version="1.2.3", commit="a" * 40, run_id=501)
+
+    manifest = rt.create_candidate_manifest(inputs)
+
+    assert output.is_dir()
+    assert rt.read_candidate_manifest(output / rt.MANIFEST) == manifest
+    for target in rt.TRIPLES:
+        wheel, _, archive, _ = candidate_sources(output, target)
+        assert (output / wheel.name).read_bytes() == wheel.read_bytes()
+        assert (output / archive.name).read_bytes() == archive.read_bytes()
 
 
 def write_payloads(directory: Path, *, corrupt: str | None = None, commit: str = "0" * 40) -> None:

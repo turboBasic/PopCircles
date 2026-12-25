@@ -231,6 +231,7 @@ def create_candidate_manifest(inputs: CandidateInputs) -> CandidateManifest:
         version=version,
         targets=targets,
     )
+    inputs.directory.mkdir(parents=True, exist_ok=True)
     for target in manifest.targets:
         shutil.copyfile(
             inputs.wheels / f"popcircles-wheel-{target.target}" / "wheels" / target.wheel,
