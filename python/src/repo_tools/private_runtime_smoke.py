@@ -904,9 +904,11 @@ def _candidate_homebrew_formula(archive_path: Path, archive_hash: str) -> str:
 
 
 def _smoke_homebrew_candidate(archive_path: Path, archive_hash: str) -> None:
-    brew = shutil.which("brew")
-    if platform.system() != "Darwin" or brew is None:
+    if platform.system() != "Darwin":
         return
+    brew = shutil.which("brew")
+    if brew is None:
+        _fail("Homebrew candidate smoke requires brew on macOS")
     homebrew_root = _ROOT / "build"
     with tempfile.TemporaryDirectory(prefix="homebrew-smoke-", dir=homebrew_root) as temporary:
         root = Path(temporary)

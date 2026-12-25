@@ -3,6 +3,7 @@
 import hashlib
 import json
 import platform
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Never
@@ -140,6 +141,27 @@ def test_homebrew_cleanup_uninstalls_and_checks_before_untap(
 
     assert operations == ["uninstall", "list", "untap"]
     assert not tap_root.exists()
+
+
+@pytest.mark.parametrize("system", ["Darwin", "Linux"])
+def test_homebrew_candidate_smoke_requires_brew_only_on_macos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, system: str
+) -> None:
+    def no_brew(_name: str) -> str | None:
+        return None
+
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(shutil, "which", no_brew)
+
+    if system == "Darwin":
+        with pytest.raises(RuntimeError, match="Homebrew candidate smoke requires brew on macOS"):
+            private_runtime_smoke._smoke_homebrew_candidate(  # noqa: SLF001 — test required native gate
+                tmp_path / "candidate.tar.gz", "a" * 64
+            )
+    else:
+        private_runtime_smoke._smoke_homebrew_candidate(  # noqa: SLF001 — Linux has no Homebrew gate
+            tmp_path / "candidate.tar.gz", "a" * 64
+        )
 
 
 def test_smoke_release_packages_runs_exact_wheel_then_archive(

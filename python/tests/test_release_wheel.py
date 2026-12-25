@@ -3,6 +3,7 @@ import platform
 import subprocess
 import zipfile
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -45,19 +46,34 @@ def test_keeps_an_already_matching_archive_worker_in_place(tmp_path: Path) -> No
 
 
 @pytest.mark.parametrize(
-    ("system", "target"),
-    [("Darwin", "aarch64-apple-darwin"), ("Linux", "x86_64-unknown-linux-gnu")],
+    ("system", "target", "prefix_change"),
+    [
+        ("Darwin", "aarch64-apple-darwin", "unchanged"),
+        ("Linux", "x86_64-unknown-linux-gnu", "unchanged"),
+        ("Darwin", "aarch64-apple-darwin", "mutated"),
+    ],
 )
 def test_wheel_public_commands_use_network_isolated_smoke(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, system: str, target: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    system: str,
+    target: str,
+    prefix_change: str,
 ) -> None:
     (tmp_path / "pyproject.toml").write_text('[project]\nversion = "0.4.2"\n', encoding="utf-8")
     monkeypatch.setattr(wheel, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(platform, "system", lambda: system)
     frozen_calls: list[tuple[list[str], dict[str, object]]] = []
+    environments: list[dict[str, str]] = []
 
     def fake_run_frozen(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         frozen_calls.append((command, kwargs))
+        environments.append(cast(dict[str, str], kwargs["environment"]))
+        if prefix_change == "mutated" and len(frozen_calls) == 1:
+            environment = cast(tuple[Path, ...], kwargs["read_only_mounts"])[0]
+            generated = environment / "lib/generated.pyc"
+            generated.parent.mkdir()
+            generated.write_bytes(b"unexpected bytecode")
         output = "popcircles 0.4.2\n" if command[-1] == "--version" else '{"document":"distance"}'
         return subprocess.CompletedProcess(command, 0, output, "")
 
@@ -77,7 +93,13 @@ def test_wheel_public_commands_use_network_isolated_smoke(
 
     monkeypatch.setattr(subprocess, "run", fake_subprocess_run)
 
-    wheel.smoke_install(tmp_path / "exact-wheel.whl", target)
+    if prefix_change == "mutated":
+        with pytest.raises(
+            RuntimeError, match="installed wheel prefix changed during public command smoke"
+        ):
+            wheel.smoke_install(tmp_path / "exact-wheel.whl", target)
+    else:
+        assert wheel.smoke_install(tmp_path / "exact-wheel.whl", target) == {"document": "distance"}
 
     assert [call[0][1:] for call in frozen_calls] == [
         ["--version"],
@@ -85,6 +107,7 @@ def test_wheel_public_commands_use_network_isolated_smoke(
     ]
     assert all(call[1]["capture_output"] is True for call in frozen_calls)
     assert all(call[1]["cwd"] == call[1]["root"] for call in frozen_calls)
+    assert all(env["PYTHONDONTWRITEBYTECODE"] == "1" for env in environments)
     environment = wheel.REPO_ROOT / "build/wheel-smoke" / target
     assert all(
         call[1]["read_only_mounts"] == (environment, interpreter.parent.parent)

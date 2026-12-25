@@ -13,7 +13,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from typing import Never, cast
 
-from repo_tools.private_runtime_smoke import SMOKE_DISTANCE_ARGS, run_frozen
+from repo_tools.private_runtime_smoke import SMOKE_DISTANCE_ARGS, prefix_snapshot, run_frozen
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 WORKER_PATH = "population_circles/_native/popcircles"
@@ -205,12 +205,14 @@ def smoke_install(wheel: Path, target: str) -> dict[str, object]:
             "PATH": str(empty_path),
             "HOME": str(unrelated),
             "XDG_DATA_HOME": str(data),
+            "PYTHONDONTWRITEBYTECODE": "1",
         }
         executable = environment / "bin" / "popcircles"
         interpreter_root = python.resolve().parent.parent
         read_only_mounts = (environment,)
         if not interpreter_root.is_relative_to(environment):
             read_only_mounts += (interpreter_root,)
+        before = prefix_snapshot(environment)
 
         def public_output(arguments: list[str]) -> str:
             command = [str(executable), *arguments]
@@ -229,6 +231,8 @@ def smoke_install(wheel: Path, target: str) -> dict[str, object]:
 
         version = public_output(["--version"]).strip()
         distance_result: object = json.loads(public_output(list(SMOKE_DISTANCE_ARGS)))
+        if prefix_snapshot(environment) != before:
+            refuse("installed wheel prefix changed during public command smoke")
     project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     if version != f"popcircles {project['version']}":
         refuse(f"installed wheel returned unexpected --version output: {version}")
