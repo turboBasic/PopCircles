@@ -5,6 +5,7 @@ import json
 import platform
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Never
 
@@ -330,3 +331,14 @@ def test_archive_cli_requires_candidate_evidence(
     package_smoke.main()
 
     assert calls == [(archive, evidence, None)]
+
+
+def test_package_smoke_module_entry_point_dispatches_cli() -> None:
+    result = subprocess.run(
+        [sys.executable, "-m", "repo_tools.release.package_smoke", "--help"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert "--wheel-evidence" in result.stdout

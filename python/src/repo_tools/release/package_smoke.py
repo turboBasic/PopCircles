@@ -1205,3 +1205,7 @@ def main() -> None:
         smoke_candidate_archive(args.archive, args.archive_evidence, args.wheel_evidence)
         return
     _fail("supply exact wheel and archive evidence, or an installed Homebrew prefix")
+
+
+if __name__ == "__main__":
+    main()
