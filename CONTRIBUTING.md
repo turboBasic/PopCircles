@@ -172,23 +172,23 @@ own with `gh workflow run agent-run.yml -f instruction='…'` when there is no i
 
 ## Releasing
 
-A release is a signed tag and a target-matched set of standalone binaries and complete installation
-archives from one workspace version, with no registry. The standalone binaries remain available for
-direct download; the archives combine each binary with the private runtime and installed support files.
+A release is a signed tag and a target-matched set of native wheels and standalone archives from one
+workspace version. During the cutover it also retains the existing binary and complete-archive payloads;
+the signed-tag build smoke-tests the exact wheel and standalone archive files before promotion.
 
 The initial targets and their verified floors are:
 
-| Target triple | Verified platform floor | Complete archive |
-| --- | --- | --- |
-| `aarch64-apple-darwin` | Apple Silicon macOS 15 | `popcircles-aarch64-apple-darwin.tar.gz` |
-| `x86_64-unknown-linux-gnu` | x86-64 Ubuntu 24.04, glibc 2.39 | `popcircles-x86_64-unknown-linux-gnu.tar.gz` |
+| Target triple | Verified platform floor | Standalone archive | Wheel platform |
+| --- | --- | --- | --- |
+| `aarch64-apple-darwin` | Apple Silicon macOS 15 | `popcircles-candidate-aarch64-apple-darwin.tar.gz` | `macosx_15_0_arm64` |
+| `x86_64-unknown-linux-gnu` | x86-64 Ubuntu 24.04, glibc 2.39 | `popcircles-candidate-x86_64-unknown-linux-gnu.tar.gz` | `manylinux_2_28_x86_64` |
 
-Each archive has a `.sha256` file and expands to `bin/popcircles`, the private Python runtime at
-`libexec/popcircles-python/`, and `share/popcircles/data/` containing only the registry, configuration,
-presentation settings, and committed coastline. Fetched rasters, prepared tables, caches, and user
-outputs stay outside the installation prefix. The smoke run extracts each archive under a relocated
-path with spaces, denies network access, and exercises installed search and map rendering on its native
-platform.
+Each standalone archive expands to `bin/popcircles`, its private Python runtime under `libexec/python/`,
+and `share/popcircles/data/` containing only the registry, configuration, presentation settings, and
+committed coastline. Fetched rasters, prepared tables, caches, and user outputs stay outside the
+installation prefix. The native smoke extracts each archive under a relocated path with spaces, denies
+network access, and exercises installed search and map rendering; the macOS leg also runs Homebrew install
+and formula test against that exact archive.
 
 The `v*` release and `data-v*` dataset tag namespaces are protected: creating, retargeting or deleting
 one requires the Repository Admin bypass. Future users granted that role inherit the same permission.
@@ -202,8 +202,8 @@ mise run release:smoke  # both build legs on demand, macOS included, publishing 
 Run it on `main` after the version bump lands, and again if `main` moves before publishing. Nothing else
 in this repository ever compiles for `aarch64-apple-darwin` — `ci.yml` runs only on Linux — so
 without it the first macOS compile of a tree is the tag you are trying to ship. It builds the branch as
-`origin` has it, takes about as long as a release, and leaves a run page with both complete target
-archives: no tag, no Release. It runs the same build a tag runs — `.github/workflows/release-smoke.yml` and
+`origin` has it, takes about as long as a release, and leaves a run page with both targets' wheels,
+standalone candidates and complete archives: no tag, no Release. It runs the same build a tag runs — `.github/workflows/release-smoke.yml` and
 `release.yml` call one `build-binaries.yml` — and neither the gate nor the publish job, which only a tag
 declares.
 
@@ -218,8 +218,12 @@ declares.
 3. Run the publisher once from that same clean `main` commit. It checks the current `main` commit and
    version, refuses existing local/remote tags and releases, verifies a successful recorded smoke of
    that commit, signs and pushes the
-   annotated SSH tag, waits for that tag's exact workflow run, and verifies all nine draft assets and
-   their provenance. The authority is `turboBasic`'s current GitHub SSH signing keys, including
+   annotated SSH tag, waits for that tag's exact workflow run, and verifies the 14-file draft
+   inventory and provenance: the existing binary/archive payloads, both native wheels, both
+   standalone candidate archives, the run-bound release manifest and the attestation bundle. The
+   manifest records the workflow run, tag version, source commit, target and wheel/archive/worker
+   SHA-256 values; its bytes are checked against the exact files that passed paired installed smoke.
+   The authority is `turboBasic`'s current GitHub SSH signing keys, including
    rotations and removals. Both SSH verification and GitHub's verified-tag result must succeed.
 
    ```sh
@@ -257,10 +261,11 @@ mise run homebrew:update -- --tag vX.Y.Z --tap /path/to/homebrew-popcircles
 ```
 
 The updater refuses an absent, mismatched, or draft release. It verifies the annotated signed tag against
-the repository's trusted signing keys and source commit, checks the complete nine-asset inventory,
-validates Sigstore provenance for the release payloads, and confirms the archive checksums before
-writing `Formula/popcircles.rb`. The generated formula contains only the Apple Silicon macOS and x86-64
-Linux archives. The command writes the formula in the local checkout; it does not push or merge it.
+the repository's trusted signing keys and source commit, checks the complete release inventory,
+validates Sigstore provenance for the release payloads, and uses the manifest digest for each tested
+standalone archive before writing `Formula/popcircles.rb`. The generated formula contains only the Apple
+Silicon macOS and x86-64 Linux archives. The command writes the formula in the local checkout; it does
+not push or merge it.
 
 Review the formula diff and open a tap pull request. Merge only after the tap's native Homebrew audit,
 install, and formula test pass on macOS 15 and Ubuntu 24.04, and the PopCircles installed-workflow smoke
@@ -282,31 +287,21 @@ git ls-remote https://github.com/turboBasic/PopCircles.git \
   "refs/tags/$TAG" "refs/tags/$TAG^{}"
 ```
 
-The peeled `^{}` line is the commit. Download the release's eight payloads and
-`provenance.sigstore.json`. This loop verifies the binary, its checksum, the complete archive, and its
-checksum for both targets against the same source commit:
+The peeled `^{}` line is the commit. Download the release assets, including `release-manifest.json` and
+`provenance.sigstore.json`. The manifest names each target wheel and standalone archive and records
+their SHA-256 values, worker digest, source commit, version, and signed-tag workflow run ID. Validate the
+exact inventory, file bytes, source identity, and attestations together:
 
 ```sh
-for payload in \
-  popcircles-aarch64-apple-darwin \
-  popcircles-aarch64-apple-darwin.sha256 \
-  popcircles-aarch64-apple-darwin.tar.gz \
-  popcircles-aarch64-apple-darwin.tar.gz.sha256 \
-  popcircles-x86_64-unknown-linux-gnu \
-  popcircles-x86_64-unknown-linux-gnu.sha256 \
-  popcircles-x86_64-unknown-linux-gnu.tar.gz \
-  popcircles-x86_64-unknown-linux-gnu.tar.gz.sha256; do
-  gh attestation verify "./$payload" \
-    --repo turboBasic/PopCircles \
-    --signer-workflow turboBasic/PopCircles/.github/workflows/release.yml \
-    --source-ref "refs/tags/$TAG" \
-    --source-digest "$COMMIT" \
-    --bundle ./provenance.sigstore.json || exit
-done
+RUN_ID="$(jq -er '.run_id' ./release-manifest.json)"
+GH_REPO=turboBasic/PopCircles mise run release:trust -- assets \
+  --directory . \
+  --bundle ./provenance.sigstore.json \
+  --tag "$TAG" --commit "$COMMIT" --run-id "$RUN_ID"
 ```
 
-Before extracting an archive, check its checksum with `sha256sum -c` on Linux or
-`shasum -a 256 -c` on macOS, passing the matching `.sha256` file.
+Before extraction, compare the selected archive with its target digest in `release-manifest.json`. The
+Homebrew updater uses that same verified digest to generate its formula.
 
 ## The conventions
 

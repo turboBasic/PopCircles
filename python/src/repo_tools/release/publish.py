@@ -31,7 +31,13 @@ RUN_APPEAR_TIMEOUT_S = 90
 RUN_COMPLETION_TIMEOUT_S = 90 * 60
 RUN_POLL_INTERVAL_S = 3
 SMOKE_PAGE_SIZE = 100
-EXPECTED_RELEASE_ASSETS = frozenset((*trust.payload_names(), trust.BUNDLE))
+
+
+def expected_release_assets(tag: str) -> frozenset[str]:
+    match = TAG_PATTERN.fullmatch(tag)
+    if match is None:
+        refuse("release asset inventory requires a stable release tag")
+    return frozenset((*trust.promoted_payload_names(match.group("version")), trust.BUNDLE))
 
 
 class ReleasePublishError(Exception):
@@ -594,8 +600,9 @@ def read_draft_release(tag: str) -> DraftRelease:
     if not release.is_draft:
         refuse(f"release {release.url} is already published; expected a draft")
     names = [asset.name for asset in release.assets]
-    missing = sorted(EXPECTED_RELEASE_ASSETS - set(names))
-    extra = sorted(set(names) - EXPECTED_RELEASE_ASSETS)
+    expected = expected_release_assets(tag)
+    missing = sorted(expected - set(names))
+    extra = sorted(set(names) - expected)
     duplicates = sorted({name for name in names if names.count(name) > 1})
     if missing or extra or duplicates:
         refuse(
@@ -605,7 +612,9 @@ def read_draft_release(tag: str) -> DraftRelease:
     return release
 
 
-def verify_draft_assets(tag: str, commit: str, directory: Path) -> DraftRelease:
+def verify_draft_assets(
+    tag: str, commit: str, directory: Path, run_id: int | None = None
+) -> DraftRelease:
     if not directory.is_dir() or any(directory.iterdir()):
         refuse("release asset download directory must be a fresh empty directory")
     release = read_draft_release(tag)
@@ -623,8 +632,9 @@ def verify_draft_assets(tag: str, commit: str, directory: Path) -> DraftRelease:
         refuse(f"could not download draft assets for {tag}: {result.stderr.strip()}")
     downloaded = list(directory.iterdir())
     names = [path.name for path in downloaded]
-    missing = sorted(EXPECTED_RELEASE_ASSETS - set(names))
-    extra = sorted(set(names) - EXPECTED_RELEASE_ASSETS)
+    expected = expected_release_assets(tag)
+    missing = sorted(expected - set(names))
+    extra = sorted(set(names) - expected)
     invalid = sorted(path.name for path in downloaded if path.is_symlink() or not path.is_file())
     if missing or extra or invalid:
         refuse(
@@ -633,11 +643,7 @@ def verify_draft_assets(tag: str, commit: str, directory: Path) -> DraftRelease:
         )
     env = os.environ.copy()
     env["GH_REPO"] = REPOSITORY
-    result = run(
-        "mise",
-        "run",
-        "release:trust",
-        "--",
+    trust_args = [
         "assets",
         "--directory",
         str(directory),
@@ -647,6 +653,15 @@ def verify_draft_assets(tag: str, commit: str, directory: Path) -> DraftRelease:
         tag,
         "--commit",
         commit,
+    ]
+    if run_id is not None:
+        trust_args.extend(["--run-id", str(run_id)])
+    result = run(
+        "mise",
+        "run",
+        "release:trust",
+        "--",
+        *trust_args,
         env=env,
     )
     if result.returncode:
@@ -725,7 +740,7 @@ def promote_verified_draft(
     print(f"Verified workflow: {workflow_run.url}")
     print(f"Draft release: {release.url}")
     print("Verified assets:")
-    for name in sorted(EXPECTED_RELEASE_ASSETS):
+    for name in sorted(expected_release_assets(request.tag)):
         print(f"  {name}")
     print("Release notes:")
     print(notes, end="" if notes.endswith("\n") else "\n")
@@ -785,7 +800,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"release preflight passed for {request.tag} at {request.commit}")
         workflow_run = execute(request)
         with TemporaryDirectory(prefix="release-publish-") as temporary:
-            release = verify_draft_assets(request.tag, request.commit, Path(temporary))
+            release = verify_draft_assets(
+                request.tag, request.commit, Path(temporary), workflow_run.database_id
+            )
             print(f"pushed signed tag {request.tag} at {request.commit}")
             print(f"verified release workflow {workflow_run.url}")
             print(f"verified draft release {release.url} with {len(release.assets)} assets")

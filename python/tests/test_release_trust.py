@@ -439,7 +439,56 @@ def payload_bytes(triple: str) -> bytes:
     return f"binary-{triple}".encode()
 
 
-def write_payloads(directory: Path, *, corrupt: str | None = None) -> None:
+def write_candidates(directory: Path, *, version: str, commit: str, run_id: int) -> None:
+    wheels = directory.parent / f"{directory.name}-wheel-input"
+    candidates = directory.parent / f"{directory.name}-candidate-input"
+    worker = "d" * 64
+    for target in rt.TRIPLES:
+        wheel_dir = wheels / f"popcircles-wheel-{target}"
+        candidate_dir = candidates / f"popcircles-standalone-candidate-{target}"
+        (wheel_dir / "wheels").mkdir(parents=True, exist_ok=True)
+        candidate_dir.mkdir(parents=True, exist_ok=True)
+        wheel = wheel_dir / "wheels" / rt.wheel_name(version, target)
+        wheel.write_bytes(f"wheel-{target}".encode())
+        archive = candidate_dir / rt.candidate_name(target)
+        archive.write_bytes(f"candidate-{target}".encode())
+        wheel_digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        archive_digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (wheel_dir / "wheel-evidence").mkdir()
+        (wheel_dir / "wheel-evidence" / f"{target}.json").write_text(
+            json.dumps(
+                {
+                    "target": target,
+                    "wheel_sha256": wheel_digest,
+                    "worker_final_sha256": worker,
+                    "archive_worker_sha256": worker,
+                    "worker_version": f"popcircles {version}",
+                }
+            ),
+            encoding="utf-8",
+        )
+        (candidate_dir / f"popcircles-candidate-{target}.json").write_text(
+            json.dumps(
+                {
+                    "target": target,
+                    "wheel_sha256": wheel_digest,
+                    "worker_sha256": worker,
+                    "archive_sha256": archive_digest,
+                }
+            ),
+            encoding="utf-8",
+        )
+    rt.create_candidate_manifest(
+        rt.CandidateInputs(
+            directory,
+            wheels,
+            candidates,
+            rt.ReleaseIdentity(f"v{version}", commit, run_id),
+        )
+    )
+
+
+def write_payloads(directory: Path, *, corrupt: str | None = None, commit: str = "0" * 40) -> None:
     for triple in rt.TRIPLES:
         for suffix, content in (
             ("", payload_bytes(triple)),
@@ -451,6 +500,70 @@ def write_payloads(directory: Path, *, corrupt: str | None = None) -> None:
             if corrupt == name:
                 digest = "0" * 64
             (directory / f"{name}.sha256").write_text(f"{digest}\n", encoding="utf-8")
+    write_candidates(directory, version="1.2.3", commit=commit, run_id=501)
+
+
+def candidate_sources(directory: Path, target: str) -> tuple[Path, Path, Path, Path]:
+    wheel_dir = directory.parent / f"{directory.name}-wheel-input" / f"popcircles-wheel-{target}"
+    candidate_dir = (
+        directory.parent
+        / f"{directory.name}-candidate-input"
+        / f"popcircles-standalone-candidate-{target}"
+    )
+    return (
+        wheel_dir / "wheels" / rt.wheel_name("1.2.3", target),
+        wheel_dir / "wheel-evidence" / f"{target}.json",
+        candidate_dir / rt.candidate_name(target),
+        candidate_dir / f"popcircles-candidate-{target}.json",
+    )
+
+
+def test_candidate_handoff_rejects_replaced_archive_and_pre_repair_wheel(tmp_path: Path) -> None:
+    output = tmp_path / "release"
+    output.mkdir()
+    write_candidates(output, version="1.2.3", commit="a" * 40, run_id=501)
+    wheel, wheel_evidence, archive, archive_evidence = candidate_sources(output, rt.TRIPLES[0])
+    archive.write_bytes(b"replaced archive")
+    with pytest.raises(rt.TrustError, match="evidence disagree"):
+        rt.verify_candidate_target(wheel, wheel_evidence, archive, archive_evidence, rt.TRIPLES[0])
+    archive.write_bytes(b"candidate-aarch64-apple-darwin")
+    wheel.write_bytes(b"pre-repair wheel")
+    with pytest.raises(rt.TrustError, match="evidence disagree"):
+        rt.verify_candidate_target(wheel, wheel_evidence, archive, archive_evidence, rt.TRIPLES[0])
+
+
+def test_candidate_handoff_rejects_a_different_target(tmp_path: Path) -> None:
+    output = tmp_path / "release"
+    output.mkdir()
+    write_candidates(output, version="1.2.3", commit="a" * 40, run_id=501)
+    wheel, wheel_evidence, archive, archive_evidence = candidate_sources(output, rt.TRIPLES[0])
+    with pytest.raises(rt.TrustError, match="evidence disagree"):
+        rt.verify_candidate_target(wheel, wheel_evidence, archive, archive_evidence, rt.TRIPLES[1])
+
+
+def test_candidate_manifest_rejects_extra_native_artifact_files(tmp_path: Path) -> None:
+    output = tmp_path / "release"
+    output.mkdir()
+    write_candidates(output, version="1.2.3", commit="a" * 40, run_id=501)
+    wheel_dir = tmp_path / "release-wheel-input" / f"popcircles-wheel-{rt.TRIPLES[0]}"
+    (wheel_dir / "wheels" / "replaced.whl").write_bytes(b"stray")
+    with pytest.raises(rt.TrustError, match="artifact inventory mismatch"):
+        rt.create_candidate_manifest(
+            rt.CandidateInputs(
+                output,
+                tmp_path / "release-wheel-input",
+                tmp_path / "release-candidate-input",
+                rt.ReleaseIdentity(TAG, "a" * 40, 501),
+            )
+        )
+
+
+def test_candidate_manifest_rejects_a_stale_commit_or_cross_run_artifact(tmp_path: Path) -> None:
+    write_payloads(tmp_path, commit="a" * 40)
+    with pytest.raises(rt.TrustError, match="source commit mismatch"):
+        rt.read_payloads(tmp_path, identity=rt.ReleaseIdentity(TAG, "b" * 40))
+    with pytest.raises(rt.TrustError, match="run does not match"):
+        rt.read_payloads(tmp_path, identity=rt.ReleaseIdentity(TAG, "a" * 40, 502))
 
 
 @dataclass
@@ -544,19 +657,21 @@ def test_assets_rejects_a_bad_checksum(tmp_path: Path, payload: str) -> None:
 def test_assets_rejects_a_missing_bundle(tmp_path: Path) -> None:
     write_payloads(tmp_path)
     with pytest.raises(rt.TrustError, match="missing bundle"):
-        rt.verify_assets(REPO, tmp_path, tmp_path / rt.BUNDLE, TAG, "0" * 40)
+        rt.verify_assets(REPO, tmp_path, tmp_path / rt.BUNDLE, rt.ReleaseIdentity(TAG, "0" * 40))
 
 
 def test_verify_assets_runs_every_subject_with_the_exact_policy(
     publish_state: tuple[PublishState, Path, str, str],
 ) -> None:
     state, directory, commit, _oid = publish_state
-    write_payloads(directory)
+    write_payloads(directory, commit=commit)
     bundle = directory / rt.BUNDLE
     bundle.write_text("{}", encoding="utf-8")
-    rt.verify_assets(REPO, directory, bundle, TAG, commit)
+    rt.verify_assets(REPO, directory, bundle, rt.ReleaseIdentity(TAG, commit))
     verifies = [c for c in state.commands if c[:3] == ("gh", "attestation", "verify")]
-    assert {c[3] for c in verifies} == {str(directory / name) for name in rt.payload_names()}
+    assert {c[3] for c in verifies} == {
+        str(directory / name) for name in rt.promoted_payload_names("1.2.3")
+    }
     for command in verifies:
         assert command[4:] == (
             "--repo",
@@ -581,7 +696,7 @@ def test_assets_cli_accepts_the_workflow_inventory(
     with_bundle: bool,
 ) -> None:
     state, directory, commit, _oid = publish_state
-    write_payloads(directory)
+    write_payloads(directory, commit=commit)
     argv = ["release-trust", "assets", "--directory", str(directory)]
     if with_bundle:
         bundle = directory / rt.BUNDLE
@@ -591,7 +706,7 @@ def test_assets_cli_accepts_the_workflow_inventory(
     monkeypatch.setattr("sys.argv", argv)
     assert rt.main() == 0
     verifies = [c for c in state.commands if c[:3] == ("gh", "attestation", "verify")]
-    assert len(verifies) == (len(rt.payload_names()) if with_bundle else 0)
+    assert len(verifies) == (len(rt.promoted_payload_names("1.2.3")) if with_bundle else 0)
     assert state.released() == []
 
 
@@ -615,7 +730,7 @@ def test_publish_inventory_failures_never_mutate_a_release(
     invalid: str,
 ) -> None:
     state, directory, commit, _oid = publish_state
-    write_payloads(directory)
+    write_payloads(directory, commit=commit)
     bundle = directory / rt.BUNDLE
     bundle.write_text("{}", encoding="utf-8")
     binary = directory / rt.payload_names()[0]
@@ -640,7 +755,7 @@ def test_publish_inventory_failures_never_mutate_a_release(
         bundle = tmp_path / rt.BUNDLE
         bundle.write_text("{}", encoding="utf-8")
     with pytest.raises(rt.TrustError):
-        rt.publish(REPO, directory, bundle, TAG, commit)
+        rt.publish(REPO, directory, bundle, rt.ReleaseIdentity(TAG, commit))
     assert state.released() == []
 
 
@@ -649,7 +764,7 @@ def test_verify_assets_refuses_a_failed_verification(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _state, directory, commit, _oid = publish_state
-    write_payloads(directory)
+    write_payloads(directory, commit=commit)
     bundle = directory / rt.BUNDLE
     bundle.write_text("{}", encoding="utf-8")
 
@@ -661,17 +776,17 @@ def test_verify_assets_refuses_a_failed_verification(
 
     monkeypatch.setattr(rt, "run", failing)
     with pytest.raises(rt.TrustError, match="gh failed"):
-        rt.verify_assets(REPO, directory, bundle, TAG, commit)
+        rt.verify_assets(REPO, directory, bundle, rt.ReleaseIdentity(TAG, commit))
 
 
 def test_publish_authorizes_verifies_and_creates_a_draft(
     publish_state: tuple[PublishState, Path, str, str],
 ) -> None:
     state, directory, commit, _oid = publish_state
-    write_payloads(directory)
+    write_payloads(directory, commit=commit)
     bundle = directory / rt.BUNDLE
     bundle.write_text("{}", encoding="utf-8")
-    rt.publish(REPO, directory, bundle, TAG, commit)
+    rt.publish(REPO, directory, bundle, rt.ReleaseIdentity(TAG, commit))
     assert any(c[:3] == ("gh", "attestation", "verify") for c in state.commands)
     assert any("verify-tag" in c for c in state.commands)
     created = state.released()
@@ -691,7 +806,7 @@ def test_publish_authorizes_verifies_and_creates_a_draft(
         "--verify-tag",
     }
     assert {Path(a).name for a in create if str(a).startswith(str(directory))} == {
-        *rt.payload_names(),
+        *rt.promoted_payload_names("1.2.3"),
         rt.BUNDLE,
     }
 
@@ -701,11 +816,11 @@ def test_publish_requires_the_bundle_name(
     tmp_path: Path,
 ) -> None:
     state, directory, commit, _oid = publish_state
-    write_payloads(directory)
+    write_payloads(directory, commit=commit)
     other = tmp_path / "other.json"
     other.write_text("{}", encoding="utf-8")
     with pytest.raises(rt.TrustError, match="must be named"):
-        rt.publish(REPO, directory, other, TAG, commit)
+        rt.publish(REPO, directory, other, rt.ReleaseIdentity(TAG, commit))
     assert state.released() == []
 
 
@@ -713,24 +828,24 @@ def test_publish_records_no_mutation_before_each_precondition(
     publish_state: tuple[PublishState, Path, str, str],
 ) -> None:
     state, directory, commit, _oid = publish_state
-    write_payloads(directory)
+    write_payloads(directory, commit=commit)
     bundle = directory / rt.BUNDLE
     bundle.write_text("{}", encoding="utf-8")
 
     with pytest.raises(rt.TrustError):
-        rt.publish(REPO, directory, bundle, TAG, "0" * 40)
+        rt.publish(REPO, directory, bundle, rt.ReleaseIdentity(TAG, "0" * 40))
     assert state.released() == []
     state.responses["graphql"] = response(
         json.dumps({"data": {"repository": {"name": REPO, "release": {"id": "draft"}}}})
     )
     with pytest.raises(rt.TrustError):
-        rt.publish(REPO, directory, bundle, TAG, commit)
+        rt.publish(REPO, directory, bundle, rt.ReleaseIdentity(TAG, commit))
     assert state.released() == []
     state.responses["graphql"] = response(
         json.dumps({"data": {"repository": {"name": REPO, "release": {"id": "published"}}}})
     )
     with pytest.raises(rt.TrustError):
-        rt.publish(REPO, directory, bundle, TAG, commit)
+        rt.publish(REPO, directory, bundle, rt.ReleaseIdentity(TAG, commit))
     assert state.released() == []
 
 
@@ -741,7 +856,7 @@ def test_publish_propagates_create_failure(
     failure: str,
 ) -> None:
     state, directory, commit, _oid = publish_state
-    write_payloads(directory)
+    write_payloads(directory, commit=commit)
     bundle = directory / rt.BUNDLE
     bundle.write_text("{}", encoding="utf-8")
     delegate = rt.run
@@ -754,7 +869,7 @@ def test_publish_propagates_create_failure(
 
     monkeypatch.setattr(rt, "run", failing_create)
     with pytest.raises(rt.TrustError, match="gh failed"):
-        rt.publish(REPO, directory, bundle, TAG, commit)
+        rt.publish(REPO, directory, bundle, rt.ReleaseIdentity(TAG, commit))
     assert len(state.released()) == 1
 
 
@@ -765,7 +880,7 @@ def test_a_failed_subject_verification_prevents_publication(
     payload: str,
 ) -> None:
     state, directory, commit, _oid = publish_state
-    write_payloads(directory)
+    write_payloads(directory, commit=commit)
     bundle = directory / rt.BUNDLE
     bundle.write_text("{}", encoding="utf-8")
     delegate = rt.run
@@ -778,7 +893,7 @@ def test_a_failed_subject_verification_prevents_publication(
 
     monkeypatch.setattr(rt, "run", fail_subject)
     with pytest.raises(rt.TrustError, match="subject verification failed"):
-        rt.publish(REPO, directory, bundle, TAG, commit)
+        rt.publish(REPO, directory, bundle, rt.ReleaseIdentity(TAG, commit))
     assert state.released() == []
 
 
@@ -789,7 +904,7 @@ def test_release_state_is_checked_again_after_verification(
     failure: str,
 ) -> None:
     state, directory, commit, _oid = publish_state
-    write_payloads(directory)
+    write_payloads(directory, commit=commit)
     bundle = directory / rt.BUNDLE
     bundle.write_text("{}", encoding="utf-8")
     delegate = rt.run
@@ -807,5 +922,5 @@ def test_release_state_is_checked_again_after_verification(
 
     monkeypatch.setattr(rt, "run", change_release)
     with pytest.raises(rt.TrustError):
-        rt.publish(REPO, directory, bundle, TAG, commit)
+        rt.publish(REPO, directory, bundle, rt.ReleaseIdentity(TAG, commit))
     assert state.released() == []

@@ -116,14 +116,6 @@ jobs:
             build/components/popcircles-${{ matrix.triple }}.sha256
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: popcircles-wheel-${{ matrix.triple }}
-          path: |
-            build/wheels/*.whl
-            build/wheel-evidence/${{ matrix.triple }}.json
-          if-no-files-found: error
-
       - name: Archive the target runtime with its checksum
         env:
           TRIPLE: ${{ matrix.triple }}
@@ -201,6 +193,29 @@ jobs:
             --wheel-evidence "build/wheel-evidence/$TRIPLE.json" \
             --archive "build/standalone/$TRIPLE/popcircles-candidate-$TRIPLE.tar.gz" \
             --archive-evidence "build/standalone/$TRIPLE/popcircles-candidate-$TRIPLE.json"
+
+      - name: Rehash the installed-smoke artifacts before handoff
+        if: inputs.standalone_candidate
+        env:
+          TRIPLE: ${{ matrix.triple }}
+        run: |
+          set -euo pipefail
+          wheels=(build/wheels/*.whl)
+          test "${#wheels[@]}" -eq 1
+          uv run --locked python -m repo_tools.release.trust verify-candidate \
+            --target "$TRIPLE" \
+            --wheel "${wheels[0]}" \
+            --wheel-evidence "build/wheel-evidence/$TRIPLE.json" \
+            --archive "build/standalone/$TRIPLE/popcircles-candidate-$TRIPLE.tar.gz" \
+            --archive-evidence "build/standalone/$TRIPLE/popcircles-candidate-$TRIPLE.json"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: popcircles-wheel-${{ matrix.triple }}
+          path: |
+            build/wheels/*.whl
+            build/wheel-evidence/${{ matrix.triple }}.json
+          if-no-files-found: error
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: inputs.standalone_candidate

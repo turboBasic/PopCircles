@@ -63,10 +63,11 @@ def source_commit(tag: str) -> str:
 
 
 def checksum(directory: Path, target: str) -> str:
-    contents = (directory / f"popcircles-{target}.tar.gz.sha256").read_text(encoding="utf-8")
-    digest = contents.split(maxsplit=1)[0]
+    manifest = trust.read_candidate_manifest(directory / trust.MANIFEST)
+    item = next((entry for entry in manifest.targets if entry.target == target), None)
+    digest = item.archive_sha256 if item is not None else ""
     if not CHECKSUM_PATTERN.fullmatch(digest):
-        refuse(f"malformed checksum for popcircles-{target}.tar.gz")
+        refuse(f"malformed candidate archive digest for {target}")
     return digest
 
 
@@ -78,14 +79,16 @@ def formula(version: str, mac_checksum: str, linux_checksum: str) -> str:
 
   on_macos do
     on_arm do
-      url "{GITHUB_URL}/releases/download/v{version}/popcircles-aarch64-apple-darwin.tar.gz"
+      url "{GITHUB_URL}/releases/download/v{version}/" +
+        "popcircles-candidate-aarch64-apple-darwin.tar.gz"
       sha256 "{mac_checksum}"
     end
   end
 
   on_linux do
     on_intel do
-      url "{GITHUB_URL}/releases/download/v{version}/popcircles-x86_64-unknown-linux-gnu.tar.gz"
+      url "{GITHUB_URL}/releases/download/v{version}/" +
+        "popcircles-candidate-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "{linux_checksum}"
     end
   end
@@ -98,7 +101,7 @@ def formula(version: str, mac_checksum: str, linux_checksum: str) -> str:
 
   test do
     assert_match version.to_s, shell_output("#{{bin}}/popcircles --version")
-    assert_predicate prefix/"libexec/popcircles-python/popcircles-python", :executable?
+    assert_predicate prefix/"libexec/python/bin/python3.14", :executable?
     assert_predicate prefix/"share/popcircles/data/registry.toml", :file?
   end
 end
@@ -146,7 +149,12 @@ def stage_formula(tag: str, tap: Path) -> Path:
         directory = Path(temporary)
         run("gh", "release", "download", tag, "--repo", REPOSITORY, "--dir", str(directory))
         trust.authorize_tag(REPOSITORY, tag, commit, require_absent_release=False)
-        trust.verify_assets(REPOSITORY, directory, directory / trust.BUNDLE, tag=tag, commit=commit)
+        trust.verify_assets(
+            REPOSITORY,
+            directory,
+            directory / trust.BUNDLE,
+            trust.ReleaseIdentity(tag, commit),
+        )
         mac_checksum = checksum(directory, trust.TRIPLES[0])
         linux_checksum = checksum(directory, trust.TRIPLES[1])
     write_formula(formula_path, formula(version, mac_checksum, linux_checksum))
