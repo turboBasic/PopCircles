@@ -75,10 +75,12 @@ def test_linux_candidate_smoke_uses_host_expat_without_network(
         profile=tmp_path / "deny network.sb",
         root=tmp_path,
         environment={},
+        read_only_mounts=(executable.parent,),
     )
 
     smoke_command = commands[1]
     assert "--network=none" in smoke_command
+    assert f"{executable.parent}:{executable.parent}:ro" in smoke_command
     assert (
         "/usr/lib/x86_64-linux-gnu/libexpat.so.1:/usr/lib/x86_64-linux-gnu/libexpat.so.1:ro"
         in smoke_command
@@ -161,11 +163,20 @@ def test_smoke_release_packages_runs_exact_wheel_then_archive(
     archive_evidence.write_text("{}", encoding="utf-8")
     calls: list[tuple[str, object]] = []
 
-    def smoke_install(path: Path, target: str) -> None:
-        calls.append(("wheel", (path, target)))
+    wheel_distance: dict[str, object] = {"document": "distance", "result": {"km": 6505.9}}
 
-    def smoke_archive(path: Path, evidence: Path, verified_wheel: Path) -> None:
-        calls.append(("archive", (path, evidence, verified_wheel)))
+    def smoke_install(path: Path, target: str) -> dict[str, object]:
+        calls.append(("wheel", (path, target)))
+        return wheel_distance
+
+    def smoke_archive(
+        path: Path,
+        evidence: Path,
+        verified_wheel: Path,
+        *,
+        expected_distance: dict[str, object],
+    ) -> None:
+        calls.append(("archive", (path, evidence, verified_wheel, expected_distance)))
 
     monkeypatch.setattr("repo_tools.release.wheel.smoke_install", smoke_install)
     monkeypatch.setattr(private_runtime_smoke, "smoke_candidate_archive", smoke_archive)
@@ -174,8 +185,18 @@ def test_smoke_release_packages_runs_exact_wheel_then_archive(
 
     assert calls == [
         ("wheel", (wheel.resolve(), "aarch64-apple-darwin")),
-        ("archive", (archive, archive_evidence, wheel_evidence.resolve())),
+        ("archive", (archive, archive_evidence, wheel_evidence.resolve(), wheel_distance)),
     ]
+
+
+def test_paired_smoke_rejects_different_wheel_and_archive_distance_results() -> None:
+    wheel_result: dict[str, object] = {"document": "distance", "result": {"km": 6505.9}}
+    archive_result: dict[str, object] = {"document": "distance", "result": {"km": 6505.8}}
+
+    with pytest.raises(RuntimeError, match="wheel and candidate archive distance results differ"):
+        private_runtime_smoke._assert_distance_parity(  # noqa: SLF001 — test paired result validation
+            wheel_result, archive_result
+        )
 
 
 def test_smoke_release_packages_rejects_wheel_evidence_mismatch(

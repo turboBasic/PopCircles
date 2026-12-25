@@ -35,6 +35,7 @@ _POPULATION_PATH = "data/population/private-runtime-population-fixture.tif"
 _COUNTRY_BOUNDARY_KEY = "gisco-countries-2024-1m"
 _COUNTRY_BOUNDARY_PATH = f"data/boundaries/{_COUNTRY_BOUNDARY_KEY}.geojson"
 _EARTH_RADIUS_KM = 6371.0088
+SMOKE_DISTANCE_ARGS = ("distance", "48", "11", "40", "-74")
 _FIXTURE = {
     "type": "FeatureCollection",
     "features": [
@@ -73,6 +74,7 @@ def run_frozen(  # noqa: PLR0913 — sandbox inputs are independent
     environment: dict[str, str],
     cwd: Path | None = None,
     capture_output: bool = False,
+    read_only_mounts: tuple[Path, ...] = (),
 ) -> subprocess.CompletedProcess[str] | None:
     working_directory = cwd or root
     if not working_directory.is_relative_to(root):
@@ -115,6 +117,9 @@ def run_frozen(  # noqa: PLR0913 — sandbox inputs are independent
                 else value
             )
             forwarded_environment.extend(["--env", f"{name}={container_value}"])
+        mounted_paths = [
+            argument for path in read_only_mounts for argument in ("--volume", f"{path}:{path}:ro")
+        ]
         result = subprocess.run(
             [
                 docker,
@@ -128,6 +133,7 @@ def run_frozen(  # noqa: PLR0913 — sandbox inputs are independent
                 # Match Ubuntu 24.04's host-provided expat package in the slim smoke image.
                 "--volume",
                 "/usr/lib/x86_64-linux-gnu/libexpat.so.1:/usr/lib/x86_64-linux-gnu/libexpat.so.1:ro",
+                *mounted_paths,
                 "--workdir",
                 container_working_directory.as_posix(),
                 *forwarded_environment,
@@ -642,6 +648,13 @@ def _read_cli_json(output: str, label: str) -> dict[str, object]:
     return cast(dict[str, object], document)
 
 
+def _assert_distance_parity(
+    wheel_result: dict[str, object], archive_result: dict[str, object]
+) -> None:
+    if wheel_result != archive_result:
+        _fail("wheel and candidate archive distance results differ")
+
+
 def _validate_candidate_evidence(
     archive_path: Path, archive_evidence: Path | None, wheel_evidence: Path | None
 ) -> tuple[str, dict[str, object]]:
@@ -755,6 +768,8 @@ def smoke_candidate_archive(
     archive_path: Path,
     archive_evidence: Path | None = None,
     wheel_evidence: Path | None = None,
+    *,
+    expected_distance: dict[str, object] | None = None,
 ) -> None:
     archive_path = archive_path.resolve(strict=True)
     if archive_evidence is not None:
@@ -781,6 +796,14 @@ def smoke_candidate_archive(
         fixture_prefix = _extract_moved_prefix(archive_path, root, "fixture")
         context = _fixture_context(fixture_prefix, root)
         _smoke_read_only_fixture(context)
+        if expected_distance is not None:
+            distance_path = context.working_directory / "paired distance result.json"
+            _run_archive_cli(context, list(SMOKE_DISTANCE_ARGS), stdout_path=distance_path)
+            archive_distance = _read_cli_json(
+                distance_path.read_text(encoding="utf-8"), "candidate archive distance command"
+            )
+            _assert_distance_parity(expected_distance, archive_distance)
+            print("wheel and candidate archive distance results match")
         if evidence:
             print(f"candidate archive digest verified: {archive_hash}")
             print(f"candidate wheel digest verified: {evidence['wheel_sha256']}")
@@ -849,9 +872,14 @@ def smoke_release_packages(
     target = wheel_evidence.get("target")
     if not isinstance(target, str) or target not in TARGETS:
         _fail("wheel smoke evidence has an unsupported native target")
-    smoke_install(wheel_path, target)
+    wheel_distance = smoke_install(wheel_path, target)
     print(f"exact wheel smoke passed: {wheel_hash}")
-    smoke_candidate_archive(archive_path, archive_evidence_path, wheel_evidence_path)
+    smoke_candidate_archive(
+        archive_path,
+        archive_evidence_path,
+        wheel_evidence_path,
+        expected_distance=wheel_distance,
+    )
 
 
 def _candidate_homebrew_formula(archive_path: Path, archive_hash: str) -> str:

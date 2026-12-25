@@ -4,7 +4,6 @@ import csv
 import hashlib
 import json
 import os
-import platform
 import re
 import subprocess
 import tempfile
@@ -12,9 +11,9 @@ import tomllib
 import zipfile
 from email.parser import BytesParser
 from pathlib import Path
-from typing import Never
+from typing import Never, cast
 
-from repo_tools.private_runtime_smoke import run_frozen
+from repo_tools.private_runtime_smoke import SMOKE_DISTANCE_ARGS, run_frozen
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 WORKER_PATH = "population_circles/_native/popcircles"
@@ -170,7 +169,7 @@ def inspect_wheel(wheel: Path, worker: Path, target: str) -> dict[str, object]:
     }
 
 
-def smoke_install(wheel: Path, target: str) -> None:
+def smoke_install(wheel: Path, target: str) -> dict[str, object]:
     environment = REPO_ROOT / "build" / "wheel-smoke" / target
     python = environment / "bin" / "python"
     command = ["uv", "venv", "--clear", "--python", "3.14.11", str(environment)]
@@ -208,37 +207,37 @@ def smoke_install(wheel: Path, target: str) -> None:
             "XDG_DATA_HOME": str(data),
         }
         executable = environment / "bin" / "popcircles"
+        interpreter_root = python.resolve().parent.parent
+        read_only_mounts = (environment,)
+        if not interpreter_root.is_relative_to(environment):
+            read_only_mounts += (interpreter_root,)
 
         def public_output(arguments: list[str]) -> str:
             command = [str(executable), *arguments]
-            if platform.system() == "Darwin":
-                result = run_frozen(
-                    command,
-                    profile=unrelated / "deny network.sb",
-                    root=unrelated,
-                    environment=env,
-                    cwd=unrelated,
-                    capture_output=True,
-                )
-                if result is None:
-                    refuse("network-isolated wheel smoke did not capture command output")
-                return result.stdout
-            return subprocess.run(
+            result = run_frozen(
                 command,
+                profile=unrelated / "deny network.sb",
+                root=unrelated,
+                environment=env,
                 cwd=unrelated,
-                env=env,
-                check=True,
                 capture_output=True,
-                text=True,
-            ).stdout
+                read_only_mounts=read_only_mounts,
+            )
+            if result is None:
+                refuse("network-isolated wheel smoke did not capture command output")
+            return result.stdout
 
         version = public_output(["--version"]).strip()
-        distance = json.loads(public_output(["distance", "48", "11", "40", "-74"]))
+        distance_result: object = json.loads(public_output(list(SMOKE_DISTANCE_ARGS)))
     project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     if version != f"popcircles {project['version']}":
         refuse(f"installed wheel returned unexpected --version output: {version}")
+    if not isinstance(distance_result, dict):
+        refuse("installed wheel returned a non-object distance document")
+    distance = cast(dict[str, object], distance_result)
     if distance.get("document") != "distance":
         refuse("installed wheel returned an invalid distance document")
+    return distance
 
 
 def stage_archive_worker(wheel: Path, destination: Path, expected_digest: str) -> str:
