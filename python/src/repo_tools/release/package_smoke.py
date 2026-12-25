@@ -25,11 +25,11 @@ from rasterio.transform import from_origin
 from population_circles.documents.result_document import SCHEMA_VERSION
 
 _ROOT = Path(__file__).resolve().parents[4]
-_BOUNDARY_KEY = "standalone-fixture"
+_BOUNDARY_KEY = "private-runtime-fixture"
 _BOUNDARY_PATH = "data/boundaries/private-runtime-fixture.geojson"
-_TERRAIN_KEY = "standalone-terrain-fixture"
+_TERRAIN_KEY = "private-runtime-terrain-fixture"
 _TERRAIN_PATH = "data/terrain/private-runtime-terrain-fixture.tif"
-_POPULATION_KEY = "standalone-population-fixture"
+_POPULATION_KEY = "private-runtime-population-fixture"
 _POPULATION_PATH = "data/population/private-runtime-population-fixture.tif"
 _COUNTRY_BOUNDARY_KEY = "gisco-countries-2024-1m"
 _COUNTRY_BOUNDARY_PATH = f"data/boundaries/{_COUNTRY_BOUNDARY_KEY}.geojson"
@@ -181,11 +181,11 @@ def _stage_support(support_root: Path, boundary_text: str, *, use_existing: bool
         count=1,
     )
     config += (
-        "\n[combinations.private-runtime-fixture]\n"
+        "\n[combinations.standalone-fixture]\n"
         f'population_source = "dataset:{_POPULATION_KEY}"\n'
         'boundary_source = "dataset:private-runtime-fixture"\n'
         "default_resolution = 1\n"
-        "\n[combinations.private-runtime-fixture.resolutions.1]\n"
+        "\n[combinations.standalone-fixture.resolutions.1]\n"
         'local = "out/countries/private-runtime-fixture/1"\n'
         'remote = "https://example.invalid/private-runtime-fixture"\n'
     )

@@ -6,11 +6,14 @@ import platform
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+import tomllib
+from pathlib import Path, PurePosixPath
 from typing import Never
 
 import pytest
 
+from population_circles.infrastructure.geodata.data_config import country_boundary_dataset_key
+from population_circles.infrastructure.geodata.dataset_registry import load as load_registry
 from repo_tools.release import homebrew, package_smoke, standalone
 
 
@@ -346,3 +349,22 @@ def test_package_smoke_module_entry_point_dispatches_cli() -> None:
 
 def test_package_smoke_root_resolves_checkout_root() -> None:
     assert Path(__file__).resolve().parents[2] == package_smoke._ROOT  # noqa: SLF001
+
+
+def test_staged_package_smoke_fixture_registry_matches_path_and_config(tmp_path: Path) -> None:
+    support_root = tmp_path / "support"
+    package_smoke._stage_support(  # noqa: SLF001 — validate generated smoke fixture config
+        support_root,
+        json.dumps(package_smoke._FIXTURE),  # noqa: SLF001 — use release fixture
+    )
+
+    registry = load_registry(support_root)
+    assert all(
+        PurePosixPath(dataset.path).stem == key for key, dataset in registry.datasets.items()
+    )
+    config = tomllib.loads((support_root / "data/config.toml").read_text(encoding="utf-8"))
+    defaults = config["defaults"]
+    combination = config["combinations"][defaults["country_combination"]]
+    assert combination["boundary_source"] == f"dataset:{country_boundary_dataset_key(support_root)}"
+    assert combination["population_source"] == f"dataset:{defaults['population_dataset']}"
+    assert defaults["population_dataset"] in registry.datasets
