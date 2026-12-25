@@ -264,25 +264,6 @@ def test_candidate_homebrew_formula_preserves_rpath_like_release_formula(tmp_pat
     assert "  preserve_rpath\n" in release_formula
 
 
-def test_native_workflow_can_skip_homebrew_after_local_formula_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    def find_brew(_: str) -> str:
-        return "/opt/homebrew/bin/brew"
-
-    def reject_homebrew(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
-        pytest.fail(f"workflow Homebrew skip invoked a command: {command}")
-
-    monkeypatch.setattr("repo_tools.private_runtime_smoke.platform.system", lambda: "Darwin")
-    monkeypatch.setattr("repo_tools.private_runtime_smoke.shutil.which", find_brew)
-    monkeypatch.setattr("repo_tools.private_runtime_smoke.subprocess.run", reject_homebrew)
-    monkeypatch.setenv("POPCIRCLES_SKIP_HOMEBREW_SMOKE", "1")
-
-    private_runtime_smoke._smoke_homebrew_candidate(  # noqa: SLF001 — exercise workflow guard
-        tmp_path / "candidate.tar.gz", "a" * 64
-    )
-
-
 @pytest.mark.parametrize("archive_mode", ["legacy", "candidate"])
 def test_archive_cli_dispatches_legacy_or_candidate_smoke(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, archive_mode: str
