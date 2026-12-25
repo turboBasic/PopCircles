@@ -515,14 +515,6 @@ def remote_asset_digests_payload() -> str:
 
 
 def write_release_assets(directory: Path, *, bad_checksum: bool = False) -> None:
-    for name in rt.payload_names():
-        if name.endswith(".sha256"):
-            continue
-        content = f"fixture {name}\n".encode()
-        (directory / name).write_bytes(content)
-        checksum_name = f"{name}.sha256"
-        checksum = "0" * 64 if bad_checksum else hashlib.sha256(content).hexdigest()
-        (directory / checksum_name).write_text(f"{checksum}  {name}\n", encoding="utf-8")
     wheels = directory.parent / f"{directory.name}-wheel-input"
     candidates = directory.parent / f"{directory.name}-candidate-input"
     worker = "d" * 64
@@ -569,6 +561,8 @@ def write_release_assets(directory: Path, *, bad_checksum: bool = False) -> None
             rt.ReleaseIdentity("v0.4.0", COMMIT, RUN_ID),
         )
     )
+    if bad_checksum:
+        (directory / rt.candidate_name(rt.TRIPLES[0])).write_bytes(b"corrupt tested archive")
     (directory / rt.BUNDLE).write_text("{}\n", encoding="utf-8")
 
 
@@ -1486,7 +1480,7 @@ def test_trust_validator_rejects_bad_checksum_bundle_or_source_commit(
 
     monkeypatch.setattr(rp, "run", run)
     expected_error = {
-        "checksum": "checksum mismatch",
+        "checksum": "tested artifact digest mismatch",
         "bundle": "attestation bundle did not verify",
         "commit": "source commit mismatch",
     }[failure]

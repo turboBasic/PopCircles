@@ -13,7 +13,7 @@ from email.parser import BytesParser
 from pathlib import Path
 from typing import Never, cast
 
-from repo_tools.private_runtime_smoke import SMOKE_DISTANCE_ARGS, prefix_snapshot, run_frozen
+from repo_tools.release.package_smoke import SMOKE_DISTANCE_ARGS, prefix_snapshot, run_frozen
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 WORKER_PATH = "population_circles/_native/popcircles"

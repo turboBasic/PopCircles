@@ -38,8 +38,11 @@ def run(arguments: list[str], directory: Path) -> subprocess.CompletedProcess[by
 
 
 def stage_coverage_runtime(root: Path) -> None:
-    runtime = root / "build/private-runtime/popcircles-python/popcircles-python"
+    runtime = root / ".venv/bin/python"
     runtime.parent.mkdir(parents=True, exist_ok=True)
+    source = root / "python/src/repo_tools/checkout_runtime.py"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("", encoding="utf-8")
     runtime.write_text(
         f"""#!{sys.executable}
 import json

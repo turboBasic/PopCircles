@@ -232,8 +232,10 @@ Preserve source feature identities and geometric overlaps; GISCO features are no
 
 Rust owns population numeric work: geodesy, raster ingest, tables, kernels, search, and the private
 worker. One-off utilities must reuse Rust's raster reader rather than introduce a second raster stack.
-Python owns installed orchestration after the distribution cutover and coordinates checkout workflows
-by invoking the Rust CLI. It also renders figures and calculates geometric territory coverage from
+Python owns installed orchestration and coordinates checkout workflows through the Rust numeric worker.
+The contributor Rust CLI can call a checkout-only adapter in the pinned development environment for
+coverage and rendering; that adapter is excluded from installed wheels and archives. Python also
+renders figures and calculates geometric territory coverage from
 published circle answers and registered GISCO geometry under the narrow exception in
 [ADR 0020](../decisions/0020-python-calculates-territory-coverage.md). It may read registered terrain
 rasters only to present map relief ([ADR 0021](../decisions/0021-python-reads-terrain-for-map-presentation.md)).

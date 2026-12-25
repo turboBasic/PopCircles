@@ -107,19 +107,14 @@ else
 fi
 '''
 
-[tasks."package:python"]
-description = "Build the private Python runtime in build/private-runtime"
-depends = ["deps"]
-run = "uv run --locked python -m repo_tools.private_runtime_packaging"
-
 [tasks."package:standalone-candidate"]
 description = "Build the pinned standalone archive candidate from the verified wheel"
 run = "uv run --locked python -m repo_tools.release.standalone"
 
 [tasks."smoke:python-runtime"]
-description = "Verify the private runtime, or exact wheel and archive candidates when supplied"
+description = "Verify exact wheel and standalone archive candidates when supplied"
 depends = ["build"]
-run = "uv run --locked python -m repo_tools.private_runtime_smoke"
+run = "uv run --locked python -m repo_tools.release.package_smoke"
 
 # Not in `lint` or `ci`: it writes a file and asserts nothing about it, the same reason the benchmarks
 # are out — not the network, since the basemap is committed and the suite draws complete figures.

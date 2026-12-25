@@ -67,18 +67,6 @@ jobs:
             mise run build
           fi
 
-      - name: Build the private Python runtime
-        run: mise run package:python
-
-      # The binary from the step above is reused, not compiled again: this task's build dependency is for local runs.
-      - name: Smoke-test relocated coverage and rendering
-        run: mise run --skip-deps smoke:python-runtime
-
-      - name: Run without a system Python on PATH
-        run: |
-          mkdir -p build/empty-path
-          env -i PATH="$PWD/build/empty-path" build/private-runtime/popcircles-python/popcircles-python --help
-
       - name: Build the CPython 3.14 platform wheel
         run: mise run package:wheel
 
@@ -93,80 +81,6 @@ jobs:
             --target "$TRIPLE" \
             --evidence "build/wheel-evidence/$TRIPLE.json"
 
-      - name: Name and upload the verified wheel worker
-        env:
-          TRIPLE: ${{ matrix.triple }}
-        run: |
-          set -euo pipefail
-          mkdir -p build/components
-          cp build/target/release/popcircles "build/components/popcircles-$TRIPLE"
-          cd build/components
-          # sha256sum on the Linux runner, shasum on macOS, which ships no sha256sum.
-          if command -v sha256sum > /dev/null 2>&1; then
-            sha256sum "popcircles-$TRIPLE" > "popcircles-$TRIPLE.sha256"
-          else
-            shasum -a 256 "popcircles-$TRIPLE" > "popcircles-$TRIPLE.sha256"
-          fi
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: popcircles-${{ matrix.triple }}
-          path: |
-            build/components/popcircles-${{ matrix.triple }}
-            build/components/popcircles-${{ matrix.triple }}.sha256
-          if-no-files-found: error
-
-      - name: Archive the target runtime with its checksum
-        env:
-          TRIPLE: ${{ matrix.triple }}
-        run: |
-          set -euo pipefail
-          archive="popcircles-python-$TRIPLE.tar.gz"
-          tar -czf "build/components/$archive" -C build/private-runtime popcircles-python
-          cd build/components
-          if command -v sha256sum > /dev/null 2>&1; then
-            sha256sum "$archive" > "$archive.sha256"
-          else
-            shasum -a 256 "$archive" > "$archive.sha256"
-          fi
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: popcircles-python-${{ matrix.triple }}
-          path: |
-            build/components/popcircles-python-${{ matrix.triple }}.tar.gz
-            build/components/popcircles-python-${{ matrix.triple }}.tar.gz.sha256
-          if-no-files-found: error
-
-      - name: Assemble the complete target archive
-        env:
-          TRIPLE: ${{ matrix.triple }}
-        run: |
-          uv run --locked python -m repo_tools.release.artifacts \
-            --triple "$TRIPLE" \
-            --input-directory build/components \
-            --wheel-evidence "build/wheel-evidence/$TRIPLE.json" \
-            --support-root data \
-            --output-directory build/release-artifacts
-          mkdir -p build/release-assets
-          cp "build/components/popcircles-$TRIPLE" build/release-assets/
-          cp "build/components/popcircles-$TRIPLE.sha256" build/release-assets/
-          cp "build/release-artifacts/popcircles-$TRIPLE.tar.gz" build/release-assets/
-          cp "build/release-artifacts/popcircles-$TRIPLE.tar.gz.sha256" build/release-assets/
-          expected=$(printf '%s\n' \
-            "popcircles-$TRIPLE" \
-            "popcircles-$TRIPLE.sha256" \
-            "popcircles-$TRIPLE.tar.gz" \
-            "popcircles-$TRIPLE.tar.gz.sha256" | sort)
-          actual=$(find build/release-assets -maxdepth 1 -type f -exec basename {} \; | sort)
-          test "$actual" = "$expected"
-          tar -tzf "build/release-artifacts/popcircles-$TRIPLE.tar.gz"
-          mkdir -p build/extracted-release
-          tar -xzf "build/release-artifacts/popcircles-$TRIPLE.tar.gz" -C build/extracted-release
-          build/extracted-release/bin/popcircles --version
-          uv run --locked python -m repo_tools.private_runtime_smoke \
-            --archive "build/release-artifacts/popcircles-$TRIPLE.tar.gz"
-
       - name: Build the standalone archive candidate from the verified wheel
         if: inputs.standalone_candidate
         env:
@@ -176,8 +90,7 @@ jobs:
           mise run package:standalone-candidate -- \
             --triple "$TRIPLE" \
             --wheel-directory build/wheels \
-            --evidence "$wheel_evidence" \
-            --baseline-archive "build/release-artifacts/popcircles-$TRIPLE.tar.gz"
+            --evidence "$wheel_evidence"
 
       - name: Smoke-test the exact wheel and standalone candidate
         if: inputs.standalone_candidate
@@ -224,10 +137,4 @@ jobs:
           path: |
             build/standalone/${{ matrix.triple }}/popcircles-candidate-${{ matrix.triple }}.tar.gz
             build/standalone/${{ matrix.triple }}/popcircles-candidate-${{ matrix.triple }}.json
-          if-no-files-found: error
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: popcircles-final-${{ matrix.triple }}
-          path: build/release-assets/
           if-no-files-found: error

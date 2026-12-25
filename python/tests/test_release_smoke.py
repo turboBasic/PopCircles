@@ -23,7 +23,7 @@ def test_the_expected_artifacts_are_the_build_matrix() -> None:
     assert set(rs.ARTIFACTS) == {
         f"popcircles-{kind}-{triple}"
         for triple in triples
-        for kind in ("final", "wheel", "standalone-candidate")
+        for kind in ("wheel", "standalone-candidate")
     }
 
 
@@ -39,27 +39,25 @@ def test_complete_archives_use_the_documented_native_build_floors() -> None:
     assert "actions/download-artifact" not in build
     ordered = [
         "mise run build",
-        "mise run package:python",
-        "mise run --skip-deps smoke:python-runtime",
-        "uv run --locked python -m repo_tools.release.artifacts",
+        "name: Build the CPython 3.14 platform wheel",
         "name: Build the standalone archive candidate from the verified wheel",
         "name: Smoke-test the exact wheel and standalone candidate",
         "name: Rehash the installed-smoke artifacts before handoff",
         "name: popcircles-wheel-${{ matrix.triple }}",
         "name: popcircles-standalone-candidate-${{ matrix.triple }}",
-        "name: popcircles-final-${{ matrix.triple }}",
     ]
     assert build.count("mise run build") == 1
     positions = [build.index(step) for step in ordered]
     assert positions == sorted(positions)
-    assert "cp build/target/release/popcircles " in build
-    assert 'tar -xzf "build/release-artifacts/popcircles-$TRIPLE.tar.gz"' in build
-    assert "build/extracted-release/bin/popcircles --version" in build
+    assert "popcircles-$TRIPLE" not in build
+    assert "private_runtime_packaging" not in build
+    assert "repo_tools.release.artifacts" not in build
+    assert "package:python" not in build
+    assert "build/private-runtime" not in build
     wheel_worker_steps = [
         "name: Build the release worker at the platform floor",
         "name: Build the CPython 3.14 platform wheel",
         "--archive-worker build/target/release/popcircles",
-        "name: Name and upload the verified wheel worker",
         '--wheel-evidence "build/wheel-evidence/$TRIPLE.json"',
     ]
     positions = [build.index(step) for step in wheel_worker_steps]
@@ -230,14 +228,11 @@ def test_attest_downloads_only_the_current_runs_build_artifacts() -> None:
         for step in steps_of(jobs_of(workflow("release.yml"))["attest"])
         if "uses: actions/download-artifact" in step
     ]
-    assert len(downloads) == len(rs.ARTIFACTS) // 2
-    assert "pattern: popcircles-final-*" in downloads[0]
-    assert "merge-multiple: true" in downloads[0]
-    assert "path: dist" in downloads[0]
-    assert "pattern: popcircles-wheel-*" in downloads[1]
-    assert "path: incoming/wheels" in downloads[1]
-    assert "pattern: popcircles-standalone-candidate-*" in downloads[2]
-    assert "path: incoming/candidates" in downloads[2]
+    assert len(downloads) == len(("wheels", "archives"))
+    assert "pattern: popcircles-wheel-*" in downloads[0]
+    assert "path: incoming/wheels" in downloads[0]
+    assert "pattern: popcircles-standalone-candidate-*" in downloads[1]
+    assert "path: incoming/candidates" in downloads[1]
     for download in downloads:
         assert not re.search(
             r"^          (?:name|run-id|repository|github-token):", download, re.MULTILINE

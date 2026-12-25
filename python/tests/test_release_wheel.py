@@ -7,8 +7,8 @@ from typing import cast
 
 import pytest
 
-from repo_tools.private_runtime_smoke import SMOKE_DISTANCE_ARGS
 from repo_tools.release import wheel
+from repo_tools.release.package_smoke import SMOKE_DISTANCE_ARGS
 
 
 def test_stages_the_exact_final_wheel_worker_for_the_archive(tmp_path: Path) -> None:

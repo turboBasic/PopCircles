@@ -34,7 +34,6 @@ popcircles-repo-tools = { path = "python/src", editable = true }
 [dependency-groups]
 dev = [
   "popcircles-repo-tools",
-  "pyinstaller>=6.22.3",
   "pyright>=1.1.407",
   "pytest>=9.0.2",
   "pytest-xdist>=3.8.0",
@@ -109,11 +108,8 @@ ignore = [
 "python/src/repo_tools/*.py" = [
   "T201", # a lint script's findings are its output, not incidental debug printing
 ]
-"python/src/repo_tools/private_runtime_packaging.py" = [
-  "S603", # fixed system tools repair the bundle's Mach-O paths and ad-hoc signatures
-]
-"python/src/repo_tools/private_runtime_smoke.py" = [
-  "S603", # the smoke harness launches the freshly built frozen executable with fixed arguments
+"python/src/repo_tools/release/package_smoke.py" = [
+  "S603", # the smoke harness launches the exact installed release package with fixed arguments
 ]
 "python/src/repo_tools/release/wheel.py" = [
   "S603", # inspect fixed native tools and execute the locally built worker with fixed arguments

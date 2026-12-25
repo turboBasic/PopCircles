@@ -10,8 +10,7 @@ from typing import Never
 
 import pytest
 
-from repo_tools import private_runtime_smoke
-from repo_tools.release import homebrew, standalone
+from repo_tools.release import homebrew, package_smoke, standalone
 
 
 def test_pbs_pins_both_documented_native_targets() -> None:
@@ -48,7 +47,7 @@ def test_candidate_requires_the_exact_wheel_that_passed_verification(tmp_path: P
     with pytest.raises(
         standalone.StandaloneError, match="differs from the verified wheel evidence"
     ):
-        standalone.package(native_target, wheel_directory, evidence, tmp_path / "baseline.tar.gz")
+        standalone.package(native_target, wheel_directory, evidence)
 
     assert hashlib.sha256(wheel.read_bytes()).hexdigest() != "0" * 64
 
@@ -64,14 +63,14 @@ def test_linux_candidate_smoke_uses_host_expat_without_network(
     def find_docker(_: str) -> str:
         return "/usr/bin/docker"
 
-    monkeypatch.setattr("repo_tools.private_runtime_smoke.platform.system", lambda: "Linux")
-    monkeypatch.setattr("repo_tools.private_runtime_smoke.shutil.which", find_docker)
-    monkeypatch.setattr("repo_tools.private_runtime_smoke.subprocess.run", capture)
+    monkeypatch.setattr("repo_tools.release.package_smoke.platform.system", lambda: "Linux")
+    monkeypatch.setattr("repo_tools.release.package_smoke.shutil.which", find_docker)
+    monkeypatch.setattr("repo_tools.release.package_smoke.subprocess.run", capture)
     executable = tmp_path / "bin/popcircles"
     executable.parent.mkdir()
     executable.touch()
 
-    private_runtime_smoke.run_frozen(
+    package_smoke.run_frozen(
         [str(executable), "--version"],
         profile=tmp_path / "deny network.sb",
         root=tmp_path,
@@ -93,14 +92,14 @@ def test_candidate_prefix_snapshot_tracks_bytes_modes_and_inventory(tmp_path: Pa
     prefix.mkdir()
     resource = prefix / "resource"
     resource.write_bytes(b"first")
-    before = private_runtime_smoke.prefix_snapshot(prefix)
+    before = package_smoke.prefix_snapshot(prefix)
 
     resource.write_bytes(b"second")
-    after_content_change = private_runtime_smoke.prefix_snapshot(prefix)
+    after_content_change = package_smoke.prefix_snapshot(prefix)
     assert before != after_content_change
 
-    private_runtime_smoke.make_prefix_read_only(prefix)
-    read_only = private_runtime_smoke.prefix_snapshot(prefix)
+    package_smoke.make_prefix_read_only(prefix)
+    read_only = package_smoke.prefix_snapshot(prefix)
     assert read_only != after_content_change
     assert not resource.stat().st_mode & 0o222
 
@@ -131,7 +130,7 @@ def test_homebrew_cleanup_uninstalls_and_checks_before_untap(
         pytest.fail(f"unexpected Homebrew operation: {command}")
 
     monkeypatch.setattr(subprocess, "run", run)
-    private_runtime_smoke._cleanup_homebrew_candidate(  # noqa: SLF001 — exercise required cleanup ordering
+    package_smoke._cleanup_homebrew_candidate(  # noqa: SLF001 — exercise required cleanup ordering
         "/opt/homebrew/bin/brew",
         "codex/popcircles-smoke-test/popcircles-candidate",
         "codex/popcircles-smoke-test",
@@ -155,11 +154,11 @@ def test_homebrew_candidate_smoke_requires_brew_only_on_macos(
 
     if system == "Darwin":
         with pytest.raises(RuntimeError, match="Homebrew candidate smoke requires brew on macOS"):
-            private_runtime_smoke._smoke_homebrew_candidate(  # noqa: SLF001 — test required native gate
+            package_smoke._smoke_homebrew_candidate(  # noqa: SLF001 — test required native gate
                 tmp_path / "candidate.tar.gz", "a" * 64
             )
     else:
-        private_runtime_smoke._smoke_homebrew_candidate(  # noqa: SLF001 — Linux has no Homebrew gate
+        package_smoke._smoke_homebrew_candidate(  # noqa: SLF001 — Linux has no Homebrew gate
             tmp_path / "candidate.tar.gz", "a" * 64
         )
 
@@ -201,9 +200,9 @@ def test_smoke_release_packages_runs_exact_wheel_then_archive(
         calls.append(("archive", (path, evidence, verified_wheel, expected_distance)))
 
     monkeypatch.setattr("repo_tools.release.wheel.smoke_install", smoke_install)
-    monkeypatch.setattr(private_runtime_smoke, "smoke_candidate_archive", smoke_archive)
+    monkeypatch.setattr(package_smoke, "smoke_candidate_archive", smoke_archive)
 
-    private_runtime_smoke.smoke_release_packages(wheel, wheel_evidence, archive, archive_evidence)
+    package_smoke.smoke_release_packages(wheel, wheel_evidence, archive, archive_evidence)
 
     assert calls == [
         ("wheel", (wheel.resolve(), "aarch64-apple-darwin")),
@@ -216,7 +215,7 @@ def test_paired_smoke_rejects_different_wheel_and_archive_distance_results() -> 
     archive_result: dict[str, object] = {"document": "distance", "result": {"km": 6505.8}}
 
     with pytest.raises(RuntimeError, match="wheel and candidate archive distance results differ"):
-        private_runtime_smoke._assert_distance_parity(  # noqa: SLF001 — test paired result validation
+        package_smoke._assert_distance_parity(  # noqa: SLF001 — test paired result validation
             wheel_result, archive_result
         )
 
@@ -238,7 +237,7 @@ def test_smoke_release_packages_rejects_wheel_evidence_mismatch(
     monkeypatch.setattr("repo_tools.release.wheel.smoke_install", reject_smoke_install)
 
     with pytest.raises(RuntimeError, match="differs from its verified wheel evidence"):
-        private_runtime_smoke.smoke_release_packages(
+        package_smoke.smoke_release_packages(
             wheel, wheel_evidence, tmp_path / "candidate.tar.gz", tmp_path / "candidate.json"
         )
 
@@ -298,7 +297,7 @@ def test_macos_dylib_ids_use_rpath_and_keep_loader_relative_dependencies(
 
 
 def test_candidate_homebrew_formula_preserves_rpath_like_release_formula(tmp_path: Path) -> None:
-    candidate_formula = private_runtime_smoke._candidate_homebrew_formula(  # noqa: SLF001
+    candidate_formula = package_smoke._candidate_homebrew_formula(  # noqa: SLF001
         tmp_path / "candidate.tar.gz", "a" * 64
     )
     release_formula = homebrew.formula("0.4.2", "a" * 64, "b" * 64)
@@ -307,37 +306,27 @@ def test_candidate_homebrew_formula_preserves_rpath_like_release_formula(tmp_pat
     assert "  preserve_rpath\n" in release_formula
 
 
-@pytest.mark.parametrize("archive_mode", ["legacy", "candidate"])
-def test_archive_cli_dispatches_legacy_or_candidate_smoke(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, archive_mode: str
+def test_archive_cli_requires_candidate_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    candidate = archive_mode == "candidate"
     archive = tmp_path / "archive.tar.gz"
     evidence = tmp_path / "candidate.json"
-    calls: list[tuple[str, Path, Path | None, Path | None]] = []
-
-    def legacy(path: Path) -> None:
-        calls.append(("legacy", path, None, None))
+    calls: list[tuple[Path, Path | None, Path | None]] = []
 
     def candidate_smoke(
         path: Path, archive_evidence: Path | None = None, wheel_evidence: Path | None = None
     ) -> None:
-        calls.append(("candidate", path, archive_evidence, wheel_evidence))
+        calls.append((path, archive_evidence, wheel_evidence))
 
-    arguments = ["private-runtime-smoke", "--archive", str(archive)]
-    if candidate:
-        arguments.extend(["--archive-evidence", str(evidence)])
-    monkeypatch.setattr("sys.argv", arguments)
-    monkeypatch.setattr(private_runtime_smoke, "_smoke_release_archive", legacy)
-    monkeypatch.setattr(private_runtime_smoke, "smoke_candidate_archive", candidate_smoke)
+    monkeypatch.setattr("sys.argv", ["package-smoke", "--archive", str(archive)])
+    monkeypatch.setattr(package_smoke, "smoke_candidate_archive", candidate_smoke)
+    with pytest.raises(RuntimeError, match="supply exact wheel and archive evidence"):
+        package_smoke.main()
 
-    private_runtime_smoke.main()
+    monkeypatch.setattr(
+        "sys.argv",
+        ["package-smoke", "--archive", str(archive), "--archive-evidence", str(evidence)],
+    )
+    package_smoke.main()
 
-    assert calls == [
-        (
-            "candidate" if candidate else "legacy",
-            archive,
-            evidence if candidate else None,
-            None,
-        )
-    ]
+    assert calls == [(archive, evidence, None)]

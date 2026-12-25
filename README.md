@@ -34,30 +34,30 @@ place, so a truncated download is refused rather than parsed:
 ## Install
 
 Install with Homebrew on Apple silicon macOS 15 or later, or x86-64 Ubuntu 24.04 or later
-(glibc 2.39). Homebrew installs the private Python runtime and supporting files; only the Rust
-`popcircles` executable is exposed as the application command:
+(glibc 2.39). Homebrew installs the verified standalone archive and exposes one `popcircles` command:
 
 ```sh
 brew install turboBasic/popcircles/popcircles
 ```
 
-Follow the [first-run guide][usage] to download data and search for population circles. Homebrew is
-the tested installation route for these platforms.
+Follow the [first-run guide][usage] to download data and search for population circles.
 
-Alternatively, download the Rust binary for your platform from [GitHub Releases][releases]:
+After the first release is published, install the platform wheel from PyPI in a managed Python 3.14
+environment:
+
+```sh
+python -m pip install popcircles
+```
+
+For a toolchain-free install, download the standalone archive for your platform from
+[GitHub Releases][releases]:
 
 | Asset | For |
 | --- | --- |
-| `popcircles-aarch64-apple-darwin` | macOS on Apple silicon |
-| `popcircles-x86_64-unknown-linux-gnu` | Linux on x86-64 |
+| `popcircles-candidate-aarch64-apple-darwin.tar.gz` | macOS on Apple silicon |
+| `popcircles-candidate-x86_64-unknown-linux-gnu.tar.gz` | Linux on x86-64 |
 
 For download verification, see [the release verification instructions][release-verification].
-macOS binaries are not notarized. If Gatekeeper blocks a verified browser download, clear
-its quarantine attribute:
-
-```sh
-xattr -d com.apple.quarantine popcircles-aarch64-apple-darwin
-```
 
 ## Usage
 
@@ -94,12 +94,10 @@ The [gallery][gallery] shows maps generated from result files in `results/`, inc
 framed 50% country circle for each available country result. Publish it with `mise run gallery:publish`.
 Each caption shows the circle's population share, radius and centre. See [the gallery publishing
 instructions][usage] for setup.
-The Python application CLI is `visualizer`, with `circle`, `map`, `globe-animation`, and `gallery` commands.
-`circle` searches for a population circle and renders its map; `map` renders an existing result;
-`globe-animation` renders an animated globe as SVG or GIF; and `gallery` builds the static Gallery. Its
-`application` coordinates search and map output; shared map and Gallery presentation lives under
+The installed `popcircles` command searches for population circles and renders maps. The Python
+application coordinates those workflows; shared map presentation lives under
 `population_circles.presentation`, while `population_circles.infrastructure` supplies registered
-geodata and Rust process adapters.
+geodata. The maintainer Gallery remains a checkout task.
 The [frontend reference](docs/ai/frontend.md#behaviour) defines browser interactions and links them to
 verification.
 

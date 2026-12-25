@@ -17,13 +17,6 @@ FORMULA_MODE = 0o644
 
 
 def release_assets(directory: Path, *, corrupt: str | None = None) -> None:
-    for name in trust.payload_names():
-        if name.endswith(".sha256"):
-            continue
-        payload = directory / name
-        payload.write_bytes(name.encode())
-        digest = "0" * 64 if name == corrupt else hashlib.sha256(payload.read_bytes()).hexdigest()
-        (directory / f"{name}.sha256").write_text(f"{digest}  {name}\n", encoding="utf-8")
     wheels = directory.parent / "wheel-input"
     candidates = directory.parent / "candidate-input"
     worker = "d" * 64
@@ -67,6 +60,8 @@ def release_assets(directory: Path, *, corrupt: str | None = None) -> None:
             directory, wheels, candidates, trust.ReleaseIdentity(TAG, COMMIT, 900)
         )
     )
+    if corrupt is not None:
+        (directory / corrupt).write_bytes(b"corrupt tested archive")
     (directory / trust.BUNDLE).write_text("{}\n", encoding="utf-8")
 
 
@@ -171,13 +166,13 @@ def test_checksum_mismatch_does_not_change_existing_formula(
     install_fake_release(
         monkeypatch,
         tmp_path,
-        corrupt="popcircles-aarch64-apple-darwin.tar.gz",
+        corrupt=trust.candidate_name(trust.TRIPLES[0]),
     )
     tap = tap_directory(tmp_path)
     formula_path = tap / "Formula/popcircles.rb"
     formula_path.write_text("existing formula\n", encoding="utf-8")
 
-    with pytest.raises(trust.TrustError, match="checksum mismatch"):
+    with pytest.raises(trust.TrustError, match="tested artifact digest mismatch"):
         hb.stage_formula(TAG, tap)
 
     assert formula_path.read_text(encoding="utf-8") == "existing formula\n"

@@ -68,30 +68,25 @@ start a fresh subagent and tell it to read the source persona and the workflow b
 - Introducing a new file type or framework updates `.editorconfig`, `.gitattributes` and
   `.gitignore` in the same change.
 
-### Private Python runtime package
+### Python-led distribution
 
-Until the issue #434 native gates pass, released installs retain the Rust-led workflow and private
-PyInstaller runtime described here. At the distribution cutover, the public Python command is
-distributed as platform wheels and complete standalone archives, with the tested Rust worker bundled
-in both ([ADR 0025](../decisions/0025-python-wheels-are-a-supported-distribution-channel.md)). Homebrew
-continues to install the complete target archive ([ADR 0026](../decisions/0026-homebrew-installs-the-complete-release-archive.md)).
+Installed users receive the Python `popcircles` command from a target wheel or a standalone archive.
+Each package carries the same tested Rust worker and has one public command under `bin/`; the standalone
+archive also carries the pinned CPython runtime and registered support data. Homebrew installs the
+standalone archive selected by the signed release manifest
+([ADR 0025](../decisions/0025-python-wheels-are-a-supported-distribution-channel.md),
+[ADR 0026](../decisions/0026-homebrew-installs-the-complete-release-archive.md)).
 
-The current installed Python component is a private PyInstaller one-directory bundle staged at
-`<prefix>/libexec/popcircles-python/popcircles-python`; it does not add a Python command under `bin/`.
-Stage its support resources at `<prefix>/share/popcircles/data/`, and keep user data outside the
-installation prefix. The runtime receives explicit `--support-root` and `--data-root` paths.
+The reusable native workflow builds on Apple Silicon macOS 15 and x86-64 Ubuntu 24.04. It installs and
+smokes the exact wheel, builds the archive from that wheel, then runs the archive from an unrelated
+working directory with network denied and a read-only prefix. `mise run smoke:python-runtime` accepts
+the wheel, wheel evidence, candidate archive, and archive evidence paths for this paired check. The
+release handoff rehashes those same files and binds their worker digest in `release-manifest.json`.
 
-Build on the target platform with `mise run package:python`. The reusable binary workflow packages
-Apple Silicon macOS 15 and x86-64 Ubuntu 24.04 (glibc 2.39) artifacts as
-`popcircles-python-<target-triple>.tar.gz` with a `.sha256` file beside each archive. These are the
-minimum target versions verified here; PyInstaller artifacts are not cross-compiled.
-
-Run `mise run smoke:python-runtime` after the package build. It checks the bundle inventory, relocates
-the prefix to a path with spaces, runs coverage and map rendering against a small registered boundary
-fixture, and checks the updated result document and PNG. The frozen process runs without Python tools on
-`PATH`, from outside the checkout, and with network access denied on both target operating systems.
-Homebrew installs the complete versioned target archive rather than rebuilding either component
-([ADR 0026](../decisions/0026-homebrew-installs-the-complete-release-archive.md)).
+Rust remains the contributor numeric CLI. When running from the checkout it uses
+`python/src/repo_tools/checkout_runtime.py` through the pinned `.venv` for coverage and rendering. The
+adapter is outside the wheel package and is unavailable from the installed worker. The maintainer
+Gallery remains a separate Python workflow.
 
 ## Large input data
 

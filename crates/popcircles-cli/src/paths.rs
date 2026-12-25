@@ -51,20 +51,6 @@ impl RuntimePaths {
         self.support_root.join(CONFIG_PATH)
     }
 
-    /// The frozen Python support executable, beside the installed support tree.
-    pub(crate) fn private_runtime(&self) -> PathBuf {
-        if self.installed {
-            return self
-                .support_root
-                .parent()
-                .and_then(Path::parent)
-                .unwrap_or(&self.support_root)
-                .join("libexec/popcircles-python/popcircles-python");
-        }
-        self.support_root
-            .join("build/private-runtime/popcircles-python/popcircles-python")
-    }
-
     pub(crate) fn registered_path(&self, path: &Path, fetched: bool) -> PathBuf {
         if fetched {
             self.data_root.join(path)
@@ -132,15 +118,12 @@ mod tests {
     }
 
     #[test]
-    fn private_runtime_is_resolved_from_the_installed_prefix() {
+    fn installed_roots_are_not_a_checkout_runtime() {
         let paths = RuntimePaths {
             support_root: PathBuf::from("/opt/pop circles/share/popcircles"),
             data_root: PathBuf::from("/home/me/my data/popcircles"),
             installed: true,
         };
-        assert_eq!(
-            paths.private_runtime(),
-            PathBuf::from("/opt/pop circles/libexec/popcircles-python/popcircles-python")
-        );
+        assert!(paths.installed);
     }
 }

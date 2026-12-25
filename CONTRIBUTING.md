@@ -173,8 +173,8 @@ own with `gh workflow run agent-run.yml -f instruction='…'` when there is no i
 ## Releasing
 
 A release is a signed tag and a target-matched set of native wheels and standalone archives from one
-workspace version. During the cutover it also retains the existing binary and complete-archive payloads;
-the signed-tag build smoke-tests the exact wheel and standalone archive files before promotion.
+workspace version. The signed-tag build smoke-tests the exact wheel and standalone archive files before
+promotion.
 
 The initial targets and their verified floors are:
 
@@ -183,7 +183,7 @@ The initial targets and their verified floors are:
 | `aarch64-apple-darwin` | Apple Silicon macOS 15 | `popcircles-candidate-aarch64-apple-darwin.tar.gz` | `macosx_15_0_arm64` |
 | `x86_64-unknown-linux-gnu` | x86-64 Ubuntu 24.04, glibc 2.39 | `popcircles-candidate-x86_64-unknown-linux-gnu.tar.gz` | `manylinux_2_28_x86_64` |
 
-Each standalone archive expands to `bin/popcircles`, its private Python runtime under `libexec/python/`,
+Each standalone archive expands to `bin/popcircles`, its Python runtime under `libexec/python/`,
 and `share/popcircles/data/` containing only the registry, configuration, presentation settings, and
 committed coastline. Fetched rasters, prepared tables, caches, and user outputs stay outside the
 installation prefix. The native smoke extracts each archive under a relocated path with spaces, denies
@@ -203,7 +203,7 @@ Run it on `main` after the version bump lands, and again if `main` moves before 
 in this repository ever compiles for `aarch64-apple-darwin` — `ci.yml` runs only on Linux — so
 without it the first macOS compile of a tree is the tag you are trying to ship. It builds the branch as
 `origin` has it, takes about as long as a release, and leaves a run page with both targets' wheels,
-standalone candidates and complete archives: no tag, no Release. It runs the same build a tag runs — `.github/workflows/release-smoke.yml` and
+standalone candidates: no tag, no Release. It runs the same native package build a tag runs — `.github/workflows/release-smoke.yml` and
 `release.yml` call one `build-binaries.yml` — and neither the gate nor the publish job, which only a tag
 declares.
 
@@ -218,9 +218,9 @@ declares.
 3. Run the publisher once from that same clean `main` commit. It checks the current `main` commit and
    version, refuses existing local/remote tags and releases, verifies a successful recorded smoke of
    that commit, signs and pushes the
-   annotated SSH tag, waits for that tag's exact workflow run, and verifies the 14-file draft
-   inventory and provenance: the existing binary/archive payloads, both native wheels, both
-   standalone candidate archives, the run-bound release manifest and the attestation bundle. The
+   annotated SSH tag, waits for that tag's exact workflow run, and verifies the six-file draft
+   inventory and provenance: both native wheels, both standalone archives, the run-bound release
+   manifest and the attestation bundle. The
    manifest records the workflow run, tag version, source commit, target and wheel/archive/worker
    SHA-256 values; its bytes are checked against the exact files that passed paired installed smoke.
    The authority is `turboBasic`'s current GitHub SSH signing keys, including
@@ -240,6 +240,13 @@ declares.
    run, failed checks, changed assets, or an ambiguous GitHub result stops without retrying the
    publication edit. Declining confirmation leaves the draft unchanged and exits successfully. The
    Homebrew tap in #61 may reference the assets only after the verified release is published.
+
+Before enabling registry promotion, create the PopCircles project on TestPyPI and PyPI, then configure
+each project's Trusted Publisher for `turboBasic/PopCircles`, workflow
+`.github/workflows/python-registry.yml`, and its matching `testpypi` or `pypi` environment. Configure
+the corresponding GitHub environments and protections. The workflow's manual `registry=testpypi`
+stage must pass both native download-and-install smokes before `registry=pypi` is eligible. These are
+maintainer prerequisites; this repository change does not configure remote accounts or environments.
 
 When any step fails, stop and inspect the tag, workflow, and Release state before deciding on recovery.
 The command does not delete tags or drafts, and an API lookup error does not prove that an object is
@@ -274,10 +281,9 @@ steps; never point the tap at a draft or unverified asset.
 
 ### Verifying a downloaded release
 
-Each release includes eight payload files — a standalone binary, its `.sha256` checksum, a complete
-installation archive, and its checksum for each target — plus a `provenance.sigstore.json` bundle.
-Verify each payload against the bundle to confirm that GitHub's release workflow produced it from the
-expected source commit, then verify the archive checksum before extraction.
+Each current release contains two target wheels, two standalone archives, `release-manifest.json`, and
+`provenance.sigstore.json`. Verify the exact inventory, manifest digests, and attestations together to
+confirm that GitHub's release workflow produced the tested bytes from the expected source commit.
 
 Set `TAG` to the release tag and `COMMIT` to its source commit. To find the commit, inspect the tag's
 commit target, for example with `git ls-remote` and the annotated tag's peeled ref:
@@ -302,6 +308,14 @@ GH_REPO=turboBasic/PopCircles mise run release:trust -- assets \
 
 Before extraction, compare the selected archive with its target digest in `release-manifest.json`. The
 Homebrew updater uses that same verified digest to generate its formula.
+
+Previously published releases keep their historical Rust binary and complete-archive inventory. To
+verify one, use the explicit legacy verifier against its eight payload files and attestation bundle:
+
+```sh
+GH_REPO=turboBasic/PopCircles mise run release:trust -- legacy-assets \
+  --directory . --bundle ./provenance.sigstore.json --tag "$TAG" --commit "$COMMIT"
+```
 
 ## The conventions
 

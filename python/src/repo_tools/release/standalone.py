@@ -13,7 +13,7 @@ import zipfile
 from pathlib import Path
 from typing import Never
 
-from repo_tools.private_runtime_smoke import run_frozen
+from repo_tools.release.package_smoke import run_frozen
 from repo_tools.release.wheel import inspect_wheel_contents
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -131,7 +131,7 @@ def _relocate_macos_dylib_ids(site_packages: Path) -> None:
 
 # One ordered build pipeline keeps wheel, worker, runtime and archive evidence in one scope.
 def package(  # noqa: C901, PLR0912, PLR0915
-    triple: str, wheel_directory: Path, evidence_path: Path, baseline_archive: Path
+    triple: str, wheel_directory: Path, evidence_path: Path
 ) -> tuple[Path, Path]:
     native = {
         ("Darwin", "arm64"): "aarch64-apple-darwin",
@@ -322,25 +322,6 @@ def package(  # noqa: C901, PLR0912, PLR0915
         if not any(member.name == "bin/popcircles" and member.mode & 0o111 for member in members):
             refuse("candidate archive launcher is not executable")
         expanded_bytes = sum(member.size for member in members if member.isfile())
-    baseline_bytes = baseline_archive.stat().st_size
-    with tarfile.open(baseline_archive, "r:gz") as source:
-        baseline_expanded_bytes = sum(
-            member.size for member in source.getmembers() if member.isfile()
-        )
-    with tempfile.TemporaryDirectory(prefix="popcircles-baseline-smoke-") as temporary:
-        extracted = Path(temporary)
-        with tarfile.open(baseline_archive, "r:gz") as source:
-            source.extractall(extracted, filter="data")
-        runtime = extracted / "bin/popcircles"
-        started = time.perf_counter()
-        subprocess.run(
-            [runtime, "--version"],
-            cwd=extracted,
-            env={"PATH": ""},
-            check=True,
-            capture_output=True,
-        )
-        baseline_cold_start_ms = round((time.perf_counter() - started) * 1000, 2)
     archive_evidence = build / f"popcircles-candidate-{triple}.json"
     archive_evidence.write_text(
         json.dumps(
@@ -350,9 +331,6 @@ def package(  # noqa: C901, PLR0912, PLR0915
                 "archive_bytes": archive_path.stat().st_size,
                 "expanded_bytes": expanded_bytes,
                 "cold_start_ms": elapsed_ms,
-                "baseline_archive_bytes": baseline_bytes,
-                "baseline_expanded_bytes": baseline_expanded_bytes,
-                "baseline_cold_start_ms": baseline_cold_start_ms,
             },
             indent=2,
         )
@@ -367,12 +345,9 @@ def main(arguments: list[str] | None = None) -> int:
     parser.add_argument("--triple", required=True, choices=tuple(PBS))
     parser.add_argument("--wheel-directory", required=True, type=Path)
     parser.add_argument("--evidence", required=True, type=Path)
-    parser.add_argument("--baseline-archive", required=True, type=Path)
     args = parser.parse_args(arguments)
     try:
-        archive, evidence = package(
-            args.triple, args.wheel_directory, args.evidence, args.baseline_archive
-        )
+        archive, evidence = package(args.triple, args.wheel_directory, args.evidence)
     except (
         OSError,
         StandaloneError,

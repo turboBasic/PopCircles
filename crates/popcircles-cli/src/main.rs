@@ -1,5 +1,6 @@
 mod args;
 pub mod boundaries;
+mod checkout_runtime;
 mod commands;
 mod config;
 mod country_breakdown;
@@ -328,7 +329,7 @@ fn run(
     );
     let document = dispatch(command, config_path, roots)?;
     let document = if presentation && needs_coverage {
-        coverage::enrich_document(&document, &roots.private_runtime(), roots)?
+        coverage::enrich_document(&document, roots)?
     } else {
         document
     };

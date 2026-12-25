@@ -1,10 +1,10 @@
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use tempfile::Builder;
 
+use crate::checkout_runtime;
 use crate::commands::make_room_for;
 use crate::coverage::enrich_document;
 use crate::failure::{EXIT_FAILURE, Failure};
@@ -45,12 +45,11 @@ pub(crate) fn render(args: &MapArgs, roots: &RuntimePaths) -> Result<String, Fai
         |extension| extension.to_string_lossy().into_owned(),
     );
     let staged_output = temporary.path().join(format!("map.{extension}"));
-    let enriched = enrich_document(&input, &roots.private_runtime(), roots)?;
+    let enriched = enrich_document(&input, roots)?;
     fs::write(&document_path, enriched).map_err(|error| Failure::new(EXIT_FAILURE, &error))?;
 
-    let mut command = Command::new(roots.private_runtime());
+    let mut command = checkout_runtime::command(roots, "render")?;
     command
-        .arg("render")
         .arg("--document")
         .arg(&document_path)
         .arg("--support-root")
@@ -66,10 +65,7 @@ pub(crate) fn render(args: &MapArgs, roots: &RuntimePaths) -> Result<String, Fai
     }
     let result = command.output().map_err(|error| Failure {
         code: EXIT_FAILURE,
-        message: format!(
-            "could not run private Python map runtime at {}: {error}; install it with `mise run package:python`",
-            roots.private_runtime().display()
-        ),
+        message: format!("could not run checkout Python map adapter: {error}"),
     })?;
     if !result.status.success() {
         let stderr = String::from_utf8_lossy(&result.stderr).trim().to_owned();
@@ -80,14 +76,14 @@ pub(crate) fn render(args: &MapArgs, roots: &RuntimePaths) -> Result<String, Fai
         };
         return Err(Failure {
             code: EXIT_FAILURE,
-            message: format!("private Python map runtime failed: {detail}"),
+            message: format!("checkout Python map adapter failed: {detail}"),
         });
     }
     if !staged_output.is_file() {
         return Err(Failure {
             code: EXIT_FAILURE,
             message: format!(
-                "private Python map runtime did not create {}",
+                "checkout Python map adapter did not create {}",
                 staged_output.display()
             ),
         });
@@ -165,7 +161,7 @@ pub(crate) fn save_combined(
         return Err(Failure {
             code: EXIT_FAILURE,
             message: format!(
-                "private Python map runtime did not create {}",
+                "checkout Python map adapter did not create {}",
                 staged_map.display()
             ),
         });
@@ -192,8 +188,7 @@ pub(crate) fn save_combined(
 }
 
 fn render_to_path(document: &Path, roots: &RuntimePaths, output: &Path) -> Result<(), Failure> {
-    let result = Command::new(roots.private_runtime())
-        .arg("render")
+    let result = checkout_runtime::command(roots, "render")?
         .arg("--document")
         .arg(document)
         .arg("--support-root")
@@ -207,10 +202,7 @@ fn render_to_path(document: &Path, roots: &RuntimePaths, output: &Path) -> Resul
         .output()
         .map_err(|error| Failure {
             code: EXIT_FAILURE,
-            message: format!(
-                "could not run private Python map runtime at {}: {error}; install it with `mise run package:python`",
-                roots.private_runtime().display()
-            ),
+            message: format!("could not run checkout Python map adapter: {error}"),
         })?;
     if !result.status.success() {
         let stderr = String::from_utf8_lossy(&result.stderr).trim().to_owned();
@@ -221,7 +213,7 @@ fn render_to_path(document: &Path, roots: &RuntimePaths, output: &Path) -> Resul
         };
         return Err(Failure {
             code: EXIT_FAILURE,
-            message: format!("private Python map runtime failed: {detail}"),
+            message: format!("checkout Python map adapter failed: {detail}"),
         });
     }
     std::io::stderr()

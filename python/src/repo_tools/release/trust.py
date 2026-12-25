@@ -62,7 +62,7 @@ class CandidateInputs:
     identity: ReleaseIdentity
 
 
-def payload_names() -> tuple[str, ...]:
+def legacy_payload_names() -> tuple[str, ...]:
     return tuple(
         name
         for triple in TRIPLES
@@ -89,7 +89,6 @@ def candidate_name(target: str) -> str:
 
 def promoted_payload_names(version: str) -> tuple[str, ...]:
     return (
-        *payload_names(),
         *(wheel_name(version, target) for target in TRIPLES),
         *(candidate_name(target) for target in TRIPLES),
         MANIFEST,
@@ -472,6 +471,16 @@ def read_payloads(
 
 
 def require_checksums(files: dict[str, Path]) -> None:
+    if MANIFEST in files:
+        manifest = read_candidate_manifest(files[MANIFEST])
+        for item in manifest.targets:
+            for name, expected in (
+                (item.wheel, item.wheel_sha256),
+                (item.archive, item.archive_sha256),
+            ):
+                if file_sha256(files[name]) != expected:
+                    refuse(f"tested artifact digest mismatch for {item.target}: {name}")
+        return
     for triple in TRIPLES:
         for suffix in ("", ".tar.gz"):
             payload_name = f"popcircles-{triple}{suffix}"
@@ -495,6 +504,40 @@ def verify_bundle(repo: str, directory: Path, bundle: Path, identity: ReleaseIde
             "attestation",
             "verify",
             str(directory / name),
+            "--repo",
+            repo,
+            "--signer-workflow",
+            signer(repo),
+            "--source-ref",
+            f"refs/tags/{identity.tag}",
+            "--source-digest",
+            identity.commit,
+            "--bundle",
+            str(bundle),
+        )
+
+
+def verify_legacy_assets(
+    repo: str, directory: Path, bundle: Path, identity: ReleaseIdentity
+) -> None:
+    authorize_tag(repo, identity.tag, identity.commit, require_absent_release=False)
+    if bundle.name != BUNDLE or bundle.resolve() != (directory / BUNDLE).resolve():
+        refuse(f"bundle must be {BUNDLE} in the payload directory")
+    files = {path.name: path for path in directory.iterdir()}
+    if set(files) != {*legacy_payload_names(), BUNDLE}:
+        refuse("legacy release payload inventory mismatch")
+    if any(
+        path.is_symlink() or not path.is_file() or path.stat().st_size == 0
+        for path in files.values()
+    ):
+        refuse("legacy release payloads must be nonempty regular files")
+    require_checksums({name: path for name, path in files.items() if name != BUNDLE})
+    for name in legacy_payload_names():
+        checked(
+            "gh",
+            "attestation",
+            "verify",
+            str(files[name]),
             "--repo",
             repo,
             "--signer-workflow",
@@ -549,7 +592,7 @@ def publish(repo: str, directory: Path, bundle: Path, identity: ReleaseIdentity)
     )
 
 
-def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915
+def main(argv: list[str] | None = None) -> int:  # noqa: C901, PLR0915
     parser = argparse.ArgumentParser(description="Authorize release source and publication")
     commands = parser.add_subparsers(dest="command", required=True)
     tag_parser = commands.add_parser(
@@ -565,6 +608,13 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915
     assets_parser.add_argument("--tag")
     assets_parser.add_argument("--commit")
     assets_parser.add_argument("--run-id", type=int)
+    legacy_parser = commands.add_parser(
+        "legacy-assets", help="verify the historical Rust binary and archive inventory"
+    )
+    legacy_parser.add_argument("--directory", required=True)
+    legacy_parser.add_argument("--bundle", required=True)
+    legacy_parser.add_argument("--tag", required=True)
+    legacy_parser.add_argument("--commit", required=True)
     publish_parser = commands.add_parser(
         "publish", help="Authorize, verify and create a draft release"
     )
@@ -633,6 +683,14 @@ def main(argv: list[str] | None = None) -> int:  # noqa: PLR0915
             else:
                 require_checksums(read_payloads(directory))
             print("payload inventory validated")
+        elif args.command == "legacy-assets":
+            verify_legacy_assets(
+                repo,
+                Path(args.directory),
+                Path(args.bundle),
+                ReleaseIdentity(str(args.tag), str(args.commit)),
+            )
+            print(f"verified {len(legacy_payload_names())} historical release payloads")
         else:
             publish(
                 repo,

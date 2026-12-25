@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/homebrew-smoke.yml
-      - python/src/repo_tools/private_runtime_smoke.py
+      - python/src/repo_tools/release/package_smoke.py
       - python/src/repo_tools/release/homebrew.py
       - crates/popcircles-cli/**
       - data/**
@@ -63,4 +63,4 @@ jobs:
         run: uv sync --locked
 
       - name: Exercise the installed application
-        run: uv run --locked python -m repo_tools.private_runtime_smoke --installed-prefix "$(brew --prefix popcircles)"
+        run: uv run --locked python -m repo_tools.release.package_smoke --installed-prefix "$(brew --prefix popcircles)"
