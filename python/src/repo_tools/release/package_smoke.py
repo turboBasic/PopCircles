@@ -24,7 +24,7 @@ from rasterio.transform import from_origin
 
 from population_circles.documents.result_document import SCHEMA_VERSION
 
-_ROOT = Path(__file__).resolve().parents[3]
+_ROOT = Path(__file__).resolve().parents[4]
 _BOUNDARY_KEY = "standalone-fixture"
 _BOUNDARY_PATH = "data/boundaries/private-runtime-fixture.geojson"
 _TERRAIN_KEY = "standalone-terrain-fixture"

@@ -342,3 +342,7 @@ def test_package_smoke_module_entry_point_dispatches_cli() -> None:
     )
 
     assert "--wheel-evidence" in result.stdout
+
+
+def test_package_smoke_root_resolves_checkout_root() -> None:
+    assert Path(__file__).resolve().parents[2] == package_smoke._ROOT  # noqa: SLF001
