@@ -660,7 +660,7 @@ def _check_pristine_prefix(prefix: Path, root: Path) -> None:
     before = prefix_snapshot(prefix)
     version_file = work / "version.txt"
     _run_archive_cli(context, ["--version"], stdout_path=version_file)
-    if version_file.read_text(encoding="utf-8").strip() != "popcircles 0.4.2":
+    if version_file.read_text(encoding="utf-8").strip() != "popcircles 0.4.3":
         _fail("pristine candidate archive returned an unexpected version")
     if prefix_snapshot(prefix) != before:
         _fail("pristine candidate prefix changed during the version smoke")
@@ -790,7 +790,7 @@ def _candidate_homebrew_formula(archive_path: Path, archive_hash: str) -> str:
         "class PopcirclesCandidate < Formula\n"
         '  desc "Local candidate archive smoke"\n'
         '  homepage "https://github.com/turboBasic/PopCircles"\n'
-        '  version "0.4.2"\n'
+        '  version "0.4.3"\n'
         f'  url "{archive_path.as_uri()}"\n'
         f'  sha256 "{archive_hash}"\n'
         "  preserve_rpath\n"

@@ -1,6 +1,6 @@
 [project]
 name = "popcircles"
-version = "0.4.2"
+version = "0.4.3"
 description = "Population circles on the globe"
 requires-python = ">=3.14,<3.15"
 dependencies = [
