@@ -4,18 +4,18 @@
 jactionlint = "2.7.2"
 node = "26.15.1"
 "npm:cspell" = "10.7.0"
-"npm:eslint" = "10.16.0"
+"npm:eslint" = "10.17.0"
 "npm:markdownlint-cli2" = "0.25.0"
-"npm:prettier" = "3.10.2"
-"npm:svelte-check" = "4.7.9"
+"npm:prettier" = "3.10.3"
+"npm:svelte-check" = "4.8.2"
 # Not `npm:opencode-ai`: that package's postinstall fetches the real binary, and mise's npm backend
 # runs no postinstall. `aqua:anomalyco/opencode` fetches the platform binary directly. Pinned exactly,
 # where most tools here take `latest` — this one decides what a workflow does, not whether a file is
 # formatted, so a moving version would produce a run nobody could reproduce.
-opencode = "2.5.1"
-"pipx:lizard" = "1.26.1"
+opencode = "2.6.7"
+"pipx:lizard" = "1.26.2"
 prek = "0.6.2"
-python = "3.14.11"
+python = "3.15.3"
 # clippy and rustfmt are named explicitly because CI's default profile omits them; rust-src
 # gives rust-analyzer the standard library sources for the same pinned toolchain.
 rust = { version = "1.100.1", components = ["clippy", "rustfmt", "rust-src"] }
