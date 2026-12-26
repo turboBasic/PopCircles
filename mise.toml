@@ -21,7 +21,7 @@ python = "3.14.11"
 rust = { version = "1.100.1", components = ["clippy", "rustfmt", "rust-src"] }
 shellcheck = "0.12.0"
 taplo = "0.10.0"
-uv = "0.13.17"
+uv = "0.14.0"
 
 [env]
 _.python.venv = { path = ".venv", create = true }
