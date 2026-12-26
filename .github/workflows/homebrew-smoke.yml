@@ -15,7 +15,7 @@ on:
       tap_ref:
         description: Homebrew tap branch or commit to validate
         required: true
-        default: formula/popcircles-v0.4.0
+        default: main
 
 permissions:
   contents: read
@@ -34,7 +34,7 @@ jobs:
       matrix:
         os: [macos-15, ubuntu-24.04]
     env:
-      TAP_REF: ${{ github.event.inputs.tap_ref || 'formula/popcircles-v0.4.0' }}
+      TAP_REF: ${{ github.event.inputs.tap_ref || 'main' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

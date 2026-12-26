@@ -14,6 +14,12 @@ def workflow(name: str) -> str:
     return (WORKFLOWS / name).read_text(encoding="utf-8")
 
 
+def test_homebrew_smoke_defaults_to_an_existing_tap_ref() -> None:
+    text = workflow("homebrew-smoke.yml")
+    assert re.search(r"^\s*default: main$", text, re.MULTILINE)
+    assert "TAP_REF: ${{ github.event.inputs.tap_ref || 'main' }}" in text
+
+
 def subjects(found: list[str]) -> list[str]:
     return [finding.split(":")[0] for finding in found]
 
