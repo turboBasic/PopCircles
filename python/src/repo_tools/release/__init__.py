@@ -73,6 +73,36 @@ def trust_assets(
     raise typer.Exit(trust_impl.main(arguments))
 
 
+@trust_app.command("manifest")
+def trust_manifest(  # noqa: PLR0913, PLR0917 — release identity and artifact paths are independent CLI inputs
+    directory: Annotated[Path, typer.Option("--directory")],
+    wheels: Annotated[Path, typer.Option("--wheels")],
+    candidates: Annotated[Path, typer.Option("--candidates")],
+    tag: Annotated[str, typer.Option("--tag")],
+    commit: Annotated[str, typer.Option("--commit")],
+    run_id: Annotated[int, typer.Option("--run-id")],
+) -> None:
+    raise typer.Exit(
+        trust_impl.main(
+            [
+                "manifest",
+                "--directory",
+                str(directory),
+                "--wheels",
+                str(wheels),
+                "--candidates",
+                str(candidates),
+                "--tag",
+                tag,
+                "--commit",
+                commit,
+                "--run-id",
+                str(run_id),
+            ]
+        )
+    )
+
+
 @trust_app.command("publish")
 def trust_publish(
     directory: Annotated[Path, typer.Option("--directory")],

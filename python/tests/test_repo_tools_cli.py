@@ -281,3 +281,53 @@ def test_trust_tag_dispatch_forwards_authorization_inputs(
 
     assert result.exit_code == 0
     assert received == ["tag", "--tag", "v1.2.3", "--commit", "a" * 40]
+
+
+def test_trust_manifest_dispatch_forwards_release_inputs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    received: list[str] = []
+
+    def capture(arguments: list[str] | None = None) -> int:
+        received.extend(arguments or [])
+        return 0
+
+    monkeypatch.setattr(release_trust, "main", capture)
+    result = runner.invoke(
+        cli.app,
+        [
+            "release",
+            "trust",
+            "manifest",
+            "--directory",
+            str(tmp_path / "dist"),
+            "--wheels",
+            str(tmp_path / "wheels"),
+            "--candidates",
+            str(tmp_path / "candidates"),
+            "--tag",
+            "v1.2.3",
+            "--commit",
+            "a" * 40,
+            "--run-id",
+            "123",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert received == [
+        "manifest",
+        "--directory",
+        str(tmp_path / "dist"),
+        "--wheels",
+        str(tmp_path / "wheels"),
+        "--candidates",
+        str(tmp_path / "candidates"),
+        "--tag",
+        "v1.2.3",
+        "--commit",
+        "a" * 40,
+        "--run-id",
+        "123",
+    ]
