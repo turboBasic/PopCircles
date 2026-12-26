@@ -21,6 +21,8 @@ def test_homebrew_smoke_calls_the_native_candidate_workflow() -> None:
     assert "standalone_candidate: true" in text
     assert "tap_ref:" not in text
     assert "workflow_dispatch:" not in text
+    assert "      - Cargo.toml\n" in text
+    assert "      - python/src/pyproject.toml\n" in text
 
 
 def subjects(found: list[str]) -> list[str]:
