@@ -1,12 +1,15 @@
 ---
 id: 0022
-status: accepted
+status: superseded
 date: 2026-11-29
 scope: architecture
 tags: [adr, popcircles]
+superseded_by: 0024
 ---
 
 # ADR 0022 — Rust coordinates installed-user workflows
+
+> Superseded by [ADR 0024](0024-python-coordinates-installed-user-workflows.md).
 
 ## Decision
 

@@ -170,12 +170,12 @@ popcircles data get --dataset population-count-2020-30arcsec
 popcircles country fetch --combination gpw-2020-gisco-2024 --resolution 1
 ```
 
-Circle queries also use registered populated places and country borders for their answer metadata. From a
-checkout, build the private Python runtime once with `mise run package:python`; installed releases include
-it.
+Circle queries also use registered populated places and country borders for their answer metadata.
+Installed commands run through the Python-led application. In a checkout, the maintainer Rust command
+uses the source adapter from the pinned `mise` environment after `mise run setup`.
 
-Before `most-populous`, `smallest-for-share`, or `country smallest` prints an answer, the CLI asks its
-private Python runtime to add `territory_share`: the fraction of a territory's geographic area
+Before `most-populous`, `smallest-for-share`, or `country smallest` prints an answer, the application
+adds `territory_share`: the fraction of a territory's geographic area
 intersected by the circle. The calculation uses the result's spherical Earth model and registered GISCO
 geometry, independent of the population grid. World results use the union of country features, counting
 overlapping land once; country results use the selected feature. Values are between 0 and 1. A circle

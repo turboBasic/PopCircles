@@ -13,8 +13,10 @@ WORKFLOW = "release-smoke.yml"
 # leg produced something: a run whose matrix had lost that leg would otherwise come back green with
 # one artifact. python/tests/test_release_smoke.py holds these against the workflow's own matrix.
 ARTIFACTS = (
-    "popcircles-final-aarch64-apple-darwin",
-    "popcircles-final-x86_64-unknown-linux-gnu",
+    "popcircles-wheel-aarch64-apple-darwin",
+    "popcircles-wheel-x86_64-unknown-linux-gnu",
+    "popcircles-standalone-candidate-aarch64-apple-darwin",
+    "popcircles-standalone-candidate-x86_64-unknown-linux-gnu",
 )
 
 UNEVENTFUL = frozenset({"success", "skipped"})

@@ -13,6 +13,7 @@ from typing import Never
 
 import pytest
 
+import repo_tools.release.homebrew as hb
 import repo_tools.release.publish as rp
 import repo_tools.release.trust as rt
 from repo_tools.release import smoke
@@ -480,12 +481,13 @@ def test_recorded_smoke_empty_results_and_invalid_metadata_refuse(
 def draft_release_payload(
     *, tag: str = "v0.4.0", is_draft: bool = True, assets: list[str] | None = None
 ) -> dict[str, object]:
+    expected = rp.expected_release_assets(tag)
     return {
         "databaseId": 901,
         "tagName": tag,
         "isDraft": is_draft,
         "url": f"https://github.com/{rp.REPOSITORY}/releases/tag/{tag}",
-        "assets": [{"name": name} for name in assets or sorted(rp.EXPECTED_RELEASE_ASSETS)],
+        "assets": [{"name": name} for name in assets or sorted(expected)],
     }
 
 
@@ -506,22 +508,75 @@ def remote_asset_digests_payload() -> str:
         [
             [
                 {"name": name, "digest": f"sha256:{'a' * 64}"}
-                for name in sorted(rp.EXPECTED_RELEASE_ASSETS)
+                for name in sorted(rp.expected_release_assets("v0.4.0"))
             ]
         ]
     )
 
 
 def write_release_assets(directory: Path, *, bad_checksum: bool = False) -> None:
-    for name in rt.payload_names():
-        if name.endswith(".sha256"):
-            continue
-        content = f"fixture {name}\n".encode()
-        (directory / name).write_bytes(content)
-        checksum_name = f"{name}.sha256"
-        checksum = "0" * 64 if bad_checksum else hashlib.sha256(content).hexdigest()
-        (directory / checksum_name).write_text(f"{checksum}  {name}\n", encoding="utf-8")
+    wheels = directory.parent / f"{directory.name}-wheel-input"
+    candidates = directory.parent / f"{directory.name}-candidate-input"
+    worker = "d" * 64
+    for target in rt.TRIPLES:
+        wheel_dir = wheels / f"popcircles-wheel-{target}"
+        candidate_dir = candidates / f"popcircles-standalone-candidate-{target}"
+        (wheel_dir / "wheels").mkdir(parents=True, exist_ok=True)
+        (wheel_dir / "wheel-evidence").mkdir(parents=True, exist_ok=True)
+        candidate_dir.mkdir(parents=True, exist_ok=True)
+        wheel = wheel_dir / "wheels" / rt.wheel_name("0.4.0", target)
+        wheel.write_bytes(f"wheel-{target}".encode())
+        archive = candidate_dir / rt.candidate_name(target)
+        archive.write_bytes(f"candidate-{target}".encode())
+        wheel_sha = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        archive_sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+        (wheel_dir / "wheel-evidence" / f"{target}.json").write_text(
+            json.dumps(
+                {
+                    "target": target,
+                    "wheel_sha256": wheel_sha,
+                    "worker_final_sha256": worker,
+                    "archive_worker_sha256": worker,
+                    "worker_version": "popcircles 0.4.0",
+                }
+            ),
+            encoding="utf-8",
+        )
+        (candidate_dir / f"popcircles-candidate-{target}.json").write_text(
+            json.dumps(
+                {
+                    "target": target,
+                    "wheel_sha256": wheel_sha,
+                    "worker_sha256": worker,
+                    "archive_sha256": archive_sha,
+                }
+            ),
+            encoding="utf-8",
+        )
+    rt.create_candidate_manifest(
+        rt.CandidateInputs(
+            directory,
+            wheels,
+            candidates,
+            rt.ReleaseIdentity("v0.4.0", COMMIT, RUN_ID),
+        )
+    )
+    if bad_checksum:
+        (directory / rt.candidate_name(rt.TRIPLES[0])).write_bytes(b"corrupt tested archive")
     (directory / rt.BUNDLE).write_text("{}\n", encoding="utf-8")
+
+
+def test_homebrew_formula_uses_the_manifested_candidate_archive(tmp_path: Path) -> None:
+    write_release_assets(tmp_path)
+    manifest = rt.read_candidate_manifest(tmp_path / rt.MANIFEST)
+    mac_digest = hb.checksum(tmp_path, rt.TRIPLES[0])
+    linux_digest = hb.checksum(tmp_path, rt.TRIPLES[1])
+    assert mac_digest == manifest.targets[0].archive_sha256
+    assert linux_digest == manifest.targets[1].archive_sha256
+    formula = hb.formula("0.4.0", mac_digest, linux_digest)
+    assert "popcircles-candidate-aarch64-apple-darwin.tar.gz" in formula
+    assert "popcircles-candidate-x86_64-unknown-linux-gnu.tar.gz" in formula
+    assert "preserve_rpath" in formula
 
 
 def listed_run_payload(*, tag: str = "v0.4.0", sha: str = COMMIT) -> dict[str, object]:
@@ -539,6 +594,10 @@ def listed_run_payload(*, tag: str = "v0.4.0", sha: str = COMMIT) -> dict[str, o
 def preflight_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> tuple[list[tuple[str, ...]], Path]:
+    (tmp_path / "pyproject.toml").write_text(
+        f'[project]\nname = "popcircles"\nversion = "{VERSION}"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(rp, "REPO_ROOT", tmp_path)
     notes = tmp_path / "notes.md"
     notes.write_text("Compatibility notes\n", encoding="utf-8")
     monkeypatch.setenv("SSH_AUTH_SOCK", str(tmp_path / "agent.sock"))
@@ -624,6 +683,15 @@ def test_version_mismatch_is_refused_before_git_or_release_lookup(
     with pytest.raises(rp.ReleasePublishError, match="does not match workspace version"):
         rp.preflight("v0.5.0", notes, "maintainer@example.test", "SSH key")
     assert calls == [("cargo", "metadata", "--format-version", "1", "--no-deps")]
+
+
+def test_release_version_gate_rejects_rust_python_and_tag_mismatch() -> None:
+    with pytest.raises(rp.ReleasePublishError, match=r"Cargo version 0.4.0 does not match Python"):
+        rp.validate_release_versions("0.4.0", "0.4.3", "0.4.4")
+    with pytest.raises(
+        rp.ReleasePublishError, match=r"tag v0.4.4 does not match workspace version"
+    ):
+        rp.validate_release_versions("0.4.0", "0.4.0", "0.4.4")
 
 
 def test_stale_origin_main_tracking_ref_is_refused(
@@ -1191,8 +1259,10 @@ def test_draft_release_assets_are_downloaded_and_pass_the_existing_trust_validat
     calls: list[tuple[tuple[str, ...], dict[str, str] | None]] = []
     bundle_checks: list[tuple[str, Path, Path, str, str]] = []
 
-    def verify_bundle(repo: str, asset_dir: Path, bundle: Path, tag: str, commit: str) -> None:
-        bundle_checks.append((repo, asset_dir, bundle, tag, commit))
+    def verify_bundle(
+        repo: str, asset_dir: Path, bundle: Path, identity: rt.ReleaseIdentity
+    ) -> None:
+        bundle_checks.append((repo, asset_dir, bundle, identity.tag, identity.commit))
 
     monkeypatch.setattr(rt, "verify_bundle", verify_bundle)
 
@@ -1219,26 +1289,27 @@ def test_draft_release_assets_are_downloaded_and_pass_the_existing_trust_validat
                 "v0.4.0",
                 "--commit",
                 COMMIT,
+                "--run-id",
+                str(RUN_ID),
             )
             rt.verify_assets(
                 env["GH_REPO"],
                 directory,
                 directory / rt.BUNDLE,
-                "v0.4.0",
-                COMMIT,
+                rt.ReleaseIdentity("v0.4.0", COMMIT, RUN_ID),
             )
             return subprocess.CompletedProcess(arguments, 0, "assets verified", "")
         fail_unexpected(arguments)
 
     monkeypatch.setattr(rp, "run", run)
-    release = rp.verify_draft_assets("v0.4.0", COMMIT, directory)
+    release = rp.verify_draft_assets("v0.4.0", COMMIT, directory, RUN_ID)
     assert release.is_draft
     assert release.tag_name == "v0.4.0"
     assert all(
         asset.verified_digest and asset.verified_digest.startswith("sha256:")
         for asset in release.assets
     )
-    assert {path.name for path in directory.iterdir()} == rp.EXPECTED_RELEASE_ASSETS
+    assert {path.name for path in directory.iterdir()} == rp.expected_release_assets("v0.4.0")
     assert len(bundle_checks) == 1
     assert bundle_checks[0] == (
         rp.REPOSITORY,
@@ -1258,8 +1329,8 @@ def test_draft_release_assets_are_downloaded_and_pass_the_existing_trust_validat
 @pytest.mark.parametrize(
     ("assets", "message"),
     [
-        (sorted(rp.EXPECTED_RELEASE_ASSETS - {"provenance.sigstore.json"}), "missing"),
-        (sorted((*rp.EXPECTED_RELEASE_ASSETS, "unexpected.zip")), "extra"),
+        (sorted(rp.expected_release_assets("v0.4.0") - {"provenance.sigstore.json"}), "missing"),
+        (sorted((*rp.expected_release_assets("v0.4.0"), "unexpected.zip")), "extra"),
     ],
 )
 def test_remote_asset_inventory_mismatch_stops_before_download(
@@ -1373,11 +1444,11 @@ def test_trust_validator_rejects_bad_checksum_bundle_or_source_commit(
     directory.mkdir()
     calls: list[tuple[str, ...]] = []
 
-    def verify_bundle(_repo: str, _dir: Path, _bundle: Path, _tag: str, commit: str) -> None:
+    def verify_bundle(_repo: str, _dir: Path, _bundle: Path, identity: rt.ReleaseIdentity) -> None:
         if failure == "bundle":
             message = "attestation bundle did not verify"
             raise rt.TrustError(message)
-        if failure == "commit" and commit != COMMIT:
+        if failure == "commit" and identity.commit != COMMIT:
             message = "attestation source commit mismatch"
             raise rt.TrustError(message)
 
@@ -1400,8 +1471,7 @@ def test_trust_validator_rejects_bad_checksum_bundle_or_source_commit(
                     env["GH_REPO"],
                     directory,
                     directory / rt.BUNDLE,
-                    "v0.4.0",
-                    commit,
+                    rt.ReleaseIdentity("v0.4.0", commit),
                 )
             except rt.TrustError as error:
                 return subprocess.CompletedProcess(arguments, 1, "", str(error))
@@ -1410,7 +1480,7 @@ def test_trust_validator_rejects_bad_checksum_bundle_or_source_commit(
 
     monkeypatch.setattr(rp, "run", run)
     expected_error = {
-        "checksum": "checksum mismatch",
+        "checksum": "tested artifact digest mismatch",
         "bundle": "attestation bundle did not verify",
         "commit": "source commit mismatch",
     }[failure]
@@ -1444,7 +1514,9 @@ def test_release_asset_temporary_directory_is_cleaned_when_verification_fails(
     monkeypatch.setattr(rp, "preflight", fake_preflight)
     monkeypatch.setattr(rp, "execute", fake_execute)
 
-    def fail_verification(_tag: str, _commit: str, directory: Path) -> rp.DraftRelease:
+    def fail_verification(
+        _tag: str, _commit: str, directory: Path, _run_id: int | None = None
+    ) -> rp.DraftRelease:
         allocated.append(directory)
         message = "fixture failure"
         raise rp.ReleasePublishError(message)
@@ -1602,7 +1674,7 @@ def test_changed_draft_state_after_confirmation_prevents_promotion(
     payload = draft_release_payload(
         is_draft=change != "published",
         assets=(
-            sorted(rp.EXPECTED_RELEASE_ASSETS - {"provenance.sigstore.json"})
+            sorted(rp.expected_release_assets("v0.4.0") - {"provenance.sigstore.json"})
             if change == "asset-inventory"
             else None
         ),
@@ -1758,7 +1830,9 @@ def test_main_keeps_verified_assets_until_promotion_then_cleans_temporary_files(
     monkeypatch.setattr(rp, "preflight", preflight)
     monkeypatch.setattr(rp, "execute", execute)
 
-    def verify(_tag: str, _commit: str, directory: Path) -> rp.DraftRelease:
+    def verify(
+        _tag: str, _commit: str, directory: Path, _run_id: int | None = None
+    ) -> rp.DraftRelease:
         allocated.append(directory)
         (directory / "fixture").write_bytes(b"verified")
         return release

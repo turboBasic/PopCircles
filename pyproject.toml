@@ -1,8 +1,8 @@
 [project]
-name = "popcircles-tools"
-version = "0.0.0"
-description = "Data preparation and map rendering tooling for PopCircles"
-requires-python = ">=3.14"
+name = "popcircles"
+version = "0.4.2"
+description = "Population circles on the globe"
+requires-python = ">=3.14,<3.15"
 dependencies = [
   "matplotlib>=3.11.1",
   "pydantic>=2.13.4",
@@ -16,30 +16,46 @@ Repository = "https://github.com/turboBasic/PopCircles"
 
 # One entry point gives hooks, tasks and maintainers the same nested command surface.
 [project.scripts]
-repo-tools = "repo_tools.cli:app"
-visualizer = "population_circles.presentation.cli:app"
+popcircles = "population_circles.presentation.installed_cli:main"
 
 [build-system]
-requires = ["uv_build>=0.12,<0.14"]
-build-backend = "uv_build"
+requires = ["hatchling==1.28.0"]
+build-backend = "hatchling.build"
 
-# Two packages in one project: uv_build takes `module-name` as a list, so both land in one wheel and
-# one editable install rather than each needing a project of its own.
-[tool.uv.build-backend]
-module-root = "python/src"
-module-name = ["population_circles", "repo_tools"]
+[tool.hatch.build.targets.wheel]
+packages = ["python/src/population_circles"]
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "wheel_build.py"
+
+[tool.uv.sources]
+popcircles-repo-tools = { path = "python/src", editable = true }
 
 [dependency-groups]
 dev = [
-  "pyinstaller>=6.22.3",
+  "popcircles-repo-tools",
   "pyright>=1.1.407",
   "pytest>=9.0.2",
   "pytest-xdist>=3.8.0",
   "types-rasterio>=1.5.2.20261029",
   "resvg-py>=0.5.0",
   "ruff>=0.16.2",
-  "typer>=0.20.0",
 ]
+ci = ["cibuildwheel==4.4.0"]
+
+[tool.cibuildwheel]
+build = "cp314-*"
+build-frontend = "pip"
+
+[tool.cibuildwheel.macos]
+archs = ["arm64"]
+repair-wheel-command = "MACOSX_DEPLOYMENT_TARGET=15.0 delocate-wheel --require-archs {delocate_archs} -w {dest_dir} -v {wheel}"
+
+[tool.cibuildwheel.linux]
+archs = ["x86_64"]
+skip = "*-musllinux_*"
+manylinux-x86_64-image = "quay.io/pypa/manylinux_2_28_x86_64@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e"
+repair-wheel-command = "auditwheel repair --plat manylinux_2_28_x86_64 --wheel-dir {dest_dir} {wheel}"
 
 [tool.ruff]
 line-length = 100
@@ -92,11 +108,19 @@ ignore = [
 "python/src/repo_tools/*.py" = [
   "T201", # a lint script's findings are its output, not incidental debug printing
 ]
-"python/src/repo_tools/private_runtime_packaging.py" = [
-  "S603", # fixed system tools repair the bundle's Mach-O paths and ad-hoc signatures
+"python/src/repo_tools/release/package_smoke.py" = [
+  "S603", # the smoke harness launches the exact installed release package with fixed arguments
 ]
-"python/src/repo_tools/private_runtime_smoke.py" = [
-  "S603", # the smoke harness launches the freshly built frozen executable with fixed arguments
+"python/src/repo_tools/release/wheel.py" = [
+  "S603", # inspect fixed native tools and execute the locally built worker with fixed arguments
+  "S607", # native tools are fixed names provided by the target runner's toolchain
+]
+"python/src/repo_tools/release/standalone.py" = [
+  "S603", # execute the pinned interpreter and final wheel or fixed CLI smoke arguments
+  "S607", # invoke the uv executable provided by the pinned runner environment
+]
+"wheel_build.py" = [
+  "S603", # execute the locally built release worker with fixed arguments
 ]
 "python/tests/*.py" = [
   "S101", # assert is how pytest asserts

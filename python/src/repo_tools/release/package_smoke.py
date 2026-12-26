@@ -4,7 +4,9 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -22,8 +24,7 @@ from rasterio.transform import from_origin
 
 from population_circles.documents.result_document import SCHEMA_VERSION
 
-_ROOT = Path(__file__).resolve().parents[3]
-_BUNDLE = _ROOT / "build/private-runtime/popcircles-python"
+_ROOT = Path(__file__).resolve().parents[4]
 _BOUNDARY_KEY = "private-runtime-fixture"
 _BOUNDARY_PATH = "data/boundaries/private-runtime-fixture.geojson"
 _TERRAIN_KEY = "private-runtime-terrain-fixture"
@@ -33,6 +34,7 @@ _POPULATION_PATH = "data/population/private-runtime-population-fixture.tif"
 _COUNTRY_BOUNDARY_KEY = "gisco-countries-2024-1m"
 _COUNTRY_BOUNDARY_PATH = f"data/boundaries/{_COUNTRY_BOUNDARY_KEY}.geojson"
 _EARTH_RADIUS_KM = 6371.0088
+SMOKE_DISTANCE_ARGS = ("distance", "48", "11", "40", "-74")
 _FIXTURE = {
     "type": "FeatureCollection",
     "features": [
@@ -63,14 +65,16 @@ def _fail(message: str) -> NoReturn:
     raise RuntimeError(message)
 
 
-def _run_frozen(
+def run_frozen(  # noqa: PLR0913 — sandbox inputs are independent
     command: list[str],
     *,
     profile: Path,
     root: Path,
     environment: dict[str, str],
     cwd: Path | None = None,
-) -> None:
+    capture_output: bool = False,
+    read_only_mounts: tuple[Path, ...] = (),
+) -> subprocess.CompletedProcess[str] | None:
     working_directory = cwd or root
     if not working_directory.is_relative_to(root):
         _fail("network-isolated smoke working directory must be inside its temporary root")
@@ -82,13 +86,15 @@ def _run_frozen(
             "(version 1)\n(deny network-outbound)\n(deny network-inbound)\n(allow default)\n",
             encoding="utf-8",
         )
-        subprocess.run(
+        result = subprocess.run(
             [str(sandbox), "-f", str(profile), *command],
             env=environment,
             cwd=working_directory,
             check=True,
+            capture_output=capture_output,
+            text=capture_output,
         )
-        return
+        return result if capture_output else None
     if platform.system() == "Linux":
         docker = shutil.which("docker")
         if docker is None:
@@ -110,7 +116,10 @@ def _run_frozen(
                 else value
             )
             forwarded_environment.extend(["--env", f"{name}={container_value}"])
-        subprocess.run(
+        mounted_paths = [
+            argument for path in read_only_mounts for argument in ("--volume", f"{path}:{path}:ro")
+        ]
+        result = subprocess.run(
             [
                 docker,
                 "run",
@@ -120,6 +129,10 @@ def _run_frozen(
                 f"{os.getuid()}:{os.getgid()}",
                 "--volume",
                 f"{root}:/smoke:rw",
+                # Match Ubuntu 24.04's host-provided expat package in the slim smoke image.
+                "--volume",
+                "/usr/lib/x86_64-linux-gnu/libexpat.so.1:/usr/lib/x86_64-linux-gnu/libexpat.so.1:ro",
+                *mounted_paths,
                 "--workdir",
                 container_working_directory.as_posix(),
                 *forwarded_environment,
@@ -129,8 +142,10 @@ def _run_frozen(
             env=os.environ.copy(),
             cwd=working_directory,
             check=True,
+            capture_output=capture_output,
+            text=capture_output,
         )
-        return
+        return result if capture_output else None
     _fail(f"network isolation is not configured for {platform.system()}")
 
 
@@ -155,7 +170,7 @@ def _stage_support(support_root: Path, boundary_text: str, *, use_existing: bool
     )
     config = re.sub(
         r'(?m)^country_combination\s*=\s*"[^"]+"$',
-        'country_combination = "private-runtime-fixture"',
+        'country_combination = "standalone-fixture"',
         config,
         count=1,
     )
@@ -166,11 +181,11 @@ def _stage_support(support_root: Path, boundary_text: str, *, use_existing: bool
         count=1,
     )
     config += (
-        "\n[combinations.private-runtime-fixture]\n"
+        "\n[combinations.standalone-fixture]\n"
         f'population_source = "dataset:{_POPULATION_KEY}"\n'
         'boundary_source = "dataset:private-runtime-fixture"\n'
         "default_resolution = 1\n"
-        "\n[combinations.private-runtime-fixture.resolutions.1]\n"
+        "\n[combinations.standalone-fixture.resolutions.1]\n"
         'local = "out/countries/private-runtime-fixture/1"\n'
         'remote = "https://example.invalid/private-runtime-fixture"\n'
     )
@@ -276,7 +291,9 @@ nodata = -3.402823e38
     presentation_path.write_text(presentation, encoding="utf-8")
 
 
-def _stage_user_data(data_root: Path, support_root: Path, boundary_text: str) -> None:
+def _stage_user_data(
+    data_root: Path, support_root: Path, boundary_text: str, *, population_scale: int = 1
+) -> None:
     presentation = tomllib.loads((_ROOT / "data/presentation.toml").read_text(encoding="utf-8"))
     sources = presentation["map_sources"]
     registry = tomllib.loads((_ROOT / "data/registry.toml").read_text(encoding="utf-8"))
@@ -327,20 +344,23 @@ def _stage_user_data(data_root: Path, support_root: Path, boundary_text: str) ->
         dataset.write(np.full((2, 2), 100.0, dtype=np.float32), 1)
     population_path = data_root / _POPULATION_PATH
     population_path.parent.mkdir(parents=True, exist_ok=True)
+    width = 36 * population_scale
+    height = 18 * population_scale
+    cell_degrees = 10 / population_scale
     with rasterio.open(
         population_path,
         "w",
         driver="GTiff",
-        width=36,
-        height=18,
+        width=width,
+        height=height,
         count=1,
         dtype="float32",
         crs="EPSG:4326",
-        transform=from_origin(-180.0, 90.0, 10.0, 10.0),
+        transform=from_origin(-180.0, 90.0, cell_degrees, cell_degrees),
         nodata=-3.402823e38,
     ) as dataset:
-        population = np.zeros((18, 36), dtype=np.float32)
-        population[8, 17] = 100_000
+        population = np.zeros((height, width), dtype=np.float32)
+        population[8 * population_scale, 17 * population_scale] = 100_000
         dataset.write(population, 1)
     population_bytes = population_path.read_bytes()
     registry_path = support_root / "data/registry.toml"
@@ -354,9 +374,22 @@ def _stage_user_data(data_root: Path, support_root: Path, boundary_text: str) ->
         1,
     )
     registry_path.write_text(registry, encoding="utf-8")
+    if population_scale != 1:
+        registry = registry_path.read_text(encoding="utf-8")
+        row, count = re.subn(r"(?m)^width\s*=\s*36$", f"width = {width}", registry, count=1)
+        row, height_count = re.subn(r"(?m)^height\s*=\s*18$", f"height = {height}", row, count=1)
+        row, lon_count = re.subn(
+            r"(?m)^lon_step\s*=\s*10\.0$", f"lon_step = {cell_degrees}", row, count=1
+        )
+        row, lat_count = re.subn(
+            r"(?m)^lat_step\s*=\s*-10\.0$", f"lat_step = -{cell_degrees}", row, count=1
+        )
+        if (count, height_count, lon_count, lat_count) != (1, 1, 1, 1):
+            _fail("fixture registry population grid metadata could not be updated")
+        registry_path.write_text(row, encoding="utf-8")
 
 
-def _assert_bundle_inventory(bundle: Path) -> None:
+def _assert_wheel_payload(bundle: Path) -> None:
     files = tuple(path for path in bundle.rglob("*") if path.is_file())
     names = tuple(path.name.casefold() for path in files)
     paths = tuple(path.as_posix().casefold() for path in files)
@@ -368,103 +401,488 @@ def _assert_bundle_inventory(bundle: Path) -> None:
     }
     missing = sorted(name for name, included in required.items() if not included)
     if missing:
-        _fail(f"private runtime bundle is missing required payloads: {missing}")
-    if any("repo_tools" in path or "repo-tools" in path for path in paths):
-        _fail("private runtime bundle contains maintainer tooling")
-    if any("presentation/cli" in path or path.endswith("/visualizer") for path in paths):
-        _fail("private runtime bundle contains a public Python command surface")
+        _fail(f"standalone Python payload is missing required libraries: {missing}")
 
 
-def _smoke_installed_rust_map(
-    *,
-    prefix: Path,
-    root: Path,
-    fixture_document: Path,
-    profile: Path,
-    environment: dict[str, str],
+def prefix_snapshot(prefix: Path) -> dict[str, tuple[object, ...]]:
+    snapshot: dict[str, tuple[object, ...]] = {}
+    for path in (prefix, *prefix.rglob("*")):
+        relative = "." if path == prefix else path.relative_to(prefix).as_posix()
+        metadata = path.lstat()
+        mode = stat.S_IMODE(metadata.st_mode)
+        if path.is_symlink():
+            snapshot[relative] = ("symlink", mode, path.readlink())
+        elif path.is_dir():
+            snapshot[relative] = ("directory", mode)
+        else:
+            snapshot[relative] = (
+                "file",
+                mode,
+                metadata.st_size,
+                hashlib.sha256(path.read_bytes()).hexdigest(),
+            )
+    return snapshot
+
+
+def make_prefix_read_only(prefix: Path) -> None:
+    for path in sorted(prefix.rglob("*"), key=lambda item: len(item.parts), reverse=True):
+        if not path.is_symlink():
+            path.chmod(stat.S_IMODE(path.stat().st_mode) & ~0o222)
+    prefix.chmod(stat.S_IMODE(prefix.stat().st_mode) & ~0o222)
+    if any(
+        path.stat().st_mode & 0o222
+        for path in (prefix, *prefix.rglob("*"))
+        if not path.is_symlink()
+    ):
+        _fail("candidate fixture prefix still has writable paths")
+
+
+def _run_archive_cli(
+    context: SmokeContext, arguments: list[str], *, stdout_path: Path | None = None
 ) -> None:
-    installed_cli = prefix / "bin/popcircles"
-    if not installed_cli.is_file():
-        built_cli = _ROOT / "build/target/release/popcircles"
-        if not built_cli.is_file():
-            _fail("release Rust CLI is missing; run `mise run build`")
-        installed_cli.parent.mkdir(parents=True)
-        shutil.copy2(built_cli, installed_cli)
-
-    rust_input = root / "un-enriched Rust input.json"
-    shutil.copyfile(fixture_document, rust_input)
-    rust_output = root / "Rust rendered map.png"
-    unrelated = root / "unrelated working directory"
-    unrelated.mkdir()
-    _run_frozen(
-        [
-            str(installed_cli),
-            "--log-level",
-            "error",
-            "map",
-            "--input",
-            str(rust_input),
-            "--output",
-            str(rust_output),
-            "--no-coastlines",
-        ],
-        profile=profile,
-        root=root,
+    invocation = 'exec "$POPCIRCLES_CLI" ' + shlex.join(arguments)
+    if stdout_path is not None:
+        invocation += f" > {shlex.quote(stdout_path.name)}"
+    environment = {
+        **context.environment,
+        "POPCIRCLES_CLI": str(context.prefix / "bin/popcircles"),
+    }
+    run_frozen(
+        ["/bin/sh", "-c", invocation],
+        profile=context.profile,
+        root=context.root,
         environment=environment,
-        cwd=unrelated,
+        cwd=context.working_directory,
     )
-    if rust_output.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
-        _fail("installed Rust CLI map smoke output is not a PNG")
 
 
-def _smoke_release_archive(archive_path: Path) -> None:
+def _smoke_saved_result(context: SmokeContext) -> None:
+    document = context.working_directory / "saved result.json"
+    document.write_text(json.dumps(_saved_fixture_document()), encoding="utf-8")
+    rendered = context.working_directory / "saved result map.png"
+    stdout = context.working_directory / "saved result map stdout.txt"
+    _run_archive_cli(
+        context,
+        ["map", "--input", document.name, "--output", rendered.name, "--no-coastlines"],
+        stdout_path=stdout,
+    )
+    _assert_png(rendered, "saved-result render")
+    if stdout.read_text(encoding="utf-8").strip() != rendered.name:
+        _fail("saved-result render did not report its output path")
+    print("saved-result rendering produced a valid PNG")
+
+
+def _smoke_archive_searches(context: SmokeContext) -> None:
+    _smoke_saved_result(context)
+    combined_stdout = context.working_directory / "combined stdout.json"
+    combined_result = context.working_directory / "combined result.json"
+    combined_map = context.working_directory / "combined map.png"
+    _run_archive_cli(
+        context,
+        [
+            "most-populous",
+            "--dataset",
+            _POPULATION_KEY,
+            "--radius-km",
+            "1000",
+            "--map",
+            "--output",
+            combined_result.name,
+            "--map-output",
+            combined_map.name,
+        ],
+        stdout_path=combined_stdout,
+    )
+    result = _read_cli_json(combined_stdout.read_text(encoding="utf-8"), "combined search")
+    saved = _read_cli_json(combined_result.read_text(encoding="utf-8"), "saved search")
+    if result != saved:
+        _fail("combined search stdout and saved result differ")
+    coverage = _positive_coverage(result, "world search")
+    _assert_png(combined_map, "combined search map")
+
+    copied_map = context.working_directory / "saved search map.png"
+    map_stdout = context.working_directory / "saved search map stdout.txt"
+    _run_archive_cli(
+        context,
+        ["map", "--input", combined_result.name, "--output", copied_map.name],
+        stdout_path=map_stdout,
+    )
+    _assert_png(copied_map, "saved-search render")
+
+    country_stdout = context.working_directory / "country search.json"
+    _run_archive_cli(
+        context,
+        [
+            "country",
+            "smallest",
+            "--combination",
+            "standalone-fixture",
+            "--country",
+            "ZZ",
+            "--share",
+            "50",
+        ],
+        stdout_path=country_stdout,
+    )
+    country = json.loads(country_stdout.read_text(encoding="utf-8"))
+    country_coverage = country["result"]["circle"].get("territory_share")
+    if not isinstance(country_coverage, (float, int)) or country_coverage <= 0:
+        _fail("country search did not report positive fixture territory coverage")
+
+    try:
+        _run_archive_cli(
+            context,
+            ["distance", "not-a-number", "0", "0", "0"],
+            stdout_path=context.working_directory / "expected command error.txt",
+        )
+    except subprocess.CalledProcessError as error:
+        if error.returncode not in (1, 2):
+            _fail(f"public command error returned unexpected status {error.returncode}")
+    else:
+        _fail("public command accepted an invalid distance")
+    print(
+        "world and country coverage, combined JSON/PNG, saved-result PNG, and expected "
+        f"public-command error passed; coverage={coverage}, country={country_coverage}"
+    )
+
+
+def _smoke_public_command_cancellation(context: SmokeContext) -> None:
+    driver = context.root / "cancel public command.py"
+    driver.write_text(
+        "import os, signal, subprocess, time\n"
+        "command = [os.environ['POPCIRCLES_CLI'], 'most-populous', '--dataset', "
+        f"{_POPULATION_KEY!r}, '--radius-km', '1000']\n"
+        "process = subprocess.Popen(command, cwd=os.getcwd(), env=os.environ.copy(), "
+        "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)\n"
+        "time.sleep(0.2)\n"
+        "if process.poll() is not None:\n"
+        "    raise SystemExit('public command completed before cancellation')\n"
+        "process.send_signal(signal.SIGINT)\n"
+        "try:\n"
+        "    status = process.wait(timeout=20)\n"
+        "except subprocess.TimeoutExpired:\n"
+        "    process.kill()\n"
+        "    process.wait()\n"
+        "    raise SystemExit('public command did not stop after cancellation')\n"
+        "if status == 0:\n"
+        "    raise SystemExit('public command reported success after cancellation')\n",
+        encoding="utf-8",
+    )
+    environment = {
+        **context.environment,
+        "POPCIRCLES_CLI": str(context.prefix / "bin/popcircles"),
+    }
+    run_frozen(
+        [
+            str(context.prefix / "libexec/python/bin/python3.14"),
+            str(driver),
+        ],
+        profile=context.profile,
+        root=context.root,
+        environment=environment,
+        cwd=context.working_directory,
+    )
+    print("public command cancellation stopped the worker")
+
+
+def _read_cli_json(output: str, label: str) -> dict[str, object]:
+    try:
+        document = json.loads(output)
+    except json.JSONDecodeError as error:
+        _fail(f"{label} did not print valid JSON: {error}")
+    if not isinstance(document, dict):
+        _fail(f"{label} did not print a JSON object")
+    return cast(dict[str, object], document)
+
+
+def _assert_distance_parity(
+    wheel_result: dict[str, object], archive_result: dict[str, object]
+) -> None:
+    if wheel_result != archive_result:
+        _fail("wheel and candidate archive distance results differ")
+
+
+def _validate_candidate_evidence(
+    archive_path: Path, archive_evidence: Path | None, wheel_evidence: Path | None
+) -> tuple[str, dict[str, object]]:
+    archive_hash = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    evidence: dict[str, object] = {}
+    if archive_evidence is not None:
+        evidence = json.loads(archive_evidence.read_text(encoding="utf-8"))
+        if evidence.get("archive_sha256") != archive_hash:
+            _fail("candidate archive differs from its recorded digest")
+    if wheel_evidence is not None:
+        wheel = json.loads(wheel_evidence.read_text(encoding="utf-8"))
+        if evidence.get("wheel_sha256") != wheel.get("wheel_sha256"):
+            _fail("candidate archive references a different verified wheel")
+        if evidence.get("worker_sha256") != wheel.get("worker_final_sha256"):
+            _fail("candidate archive worker differs from the verified wheel worker")
+    return archive_hash, evidence
+
+
+def _extract_moved_prefix(archive_path: Path, root: Path, name: str) -> Path:
+    source = root / f"{name} extraction"
+    source.mkdir()
+    with tarfile.open(archive_path, "r:gz") as archive:
+        archive.extractall(source, filter="data")
+    prefix = root / f"{name} moved prefix with spaces \u2603"
+    shutil.move(source, prefix)
+    return prefix
+
+
+def _check_pristine_prefix(prefix: Path, root: Path) -> None:
+    home, data_home, work, empty_path = (
+        root / name
+        for name in (
+            "pristine home",
+            "pristine data",
+            "pristine unrelated working directory",
+            "empty path",
+        )
+    )
+    for directory in (home, data_home, work, empty_path):
+        directory.mkdir()
+    make_prefix_read_only(prefix)
+    context = SmokeContext(
+        prefix,
+        root,
+        prefix / "libexec/python/lib/python3.14/site-packages/population_circles",
+        data_home / "popcircles",
+        work,
+        root / "deny network.sb",
+        {
+            "HOME": str(home),
+            "PATH": str(empty_path),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "XDG_DATA_HOME": str(data_home),
+        },
+    )
+    before = prefix_snapshot(prefix)
+    version_file = work / "version.txt"
+    _run_archive_cli(context, ["--version"], stdout_path=version_file)
+    if version_file.read_text(encoding="utf-8").strip() != "popcircles 0.4.2":
+        _fail("pristine candidate archive returned an unexpected version")
+    if prefix_snapshot(prefix) != before:
+        _fail("pristine candidate prefix changed during the version smoke")
+
+
+def _fixture_context(prefix: Path, root: Path) -> SmokeContext:
+    support = prefix / "libexec/python/lib/python3.14/site-packages/population_circles"
     boundary_text = json.dumps(_FIXTURE, separators=(",", ":")) + "\n"
+    fixture_data, work, home, empty_path = (
+        root / name
+        for name in (
+            "fixture writable data",
+            "fixture unrelated working directory",
+            "fixture writable home",
+            "fixture empty path",
+        )
+    )
+    for directory in (fixture_data, work, home, empty_path):
+        directory.mkdir()
+    data_root = fixture_data / "popcircles"
+    _stage_support(support, boundary_text, use_existing=True)
+    _stage_user_data(data_root, support, boundary_text, population_scale=20)
+    make_prefix_read_only(prefix)
+    if data_root.is_relative_to(prefix) or work.is_relative_to(prefix):
+        _fail("candidate smoke data or output is inside the installation prefix")
+    return SmokeContext(
+        prefix,
+        root,
+        support,
+        data_root,
+        work,
+        root / "deny network.sb",
+        {
+            "HOME": str(home),
+            "PATH": str(empty_path),
+            "PYTHONDONTWRITEBYTECODE": "1",
+            "XDG_DATA_HOME": str(fixture_data),
+        },
+    )
+
+
+def _smoke_read_only_fixture(context: SmokeContext) -> None:
+    before = prefix_snapshot(context.prefix)
+    _smoke_public_command_cancellation(context)
+    _smoke_archive_searches(context)
+    if prefix_snapshot(context.prefix) != before:
+        _fail("candidate prefix contents or permissions changed during smoke")
+    print("candidate prefix stayed read-only and unchanged; data and outputs stayed outside it")
+
+
+def smoke_candidate_archive(
+    archive_path: Path,
+    archive_evidence: Path | None = None,
+    wheel_evidence: Path | None = None,
+    *,
+    expected_distance: dict[str, object] | None = None,
+) -> None:
+    archive_path = archive_path.resolve(strict=True)
+    if archive_evidence is not None:
+        archive_evidence = archive_evidence.resolve(strict=True)
+    if wheel_evidence is not None:
+        wheel_evidence = wheel_evidence.resolve(strict=True)
+    archive_hash, evidence = _validate_candidate_evidence(
+        archive_path, archive_evidence, wheel_evidence
+    )
     with tempfile.TemporaryDirectory(prefix="popcircles release smoke ") as temporary:
         root = Path(temporary)
-        prefix = root / "relocated complete installation with spaces"
-        prefix.mkdir()
-        with tarfile.open(archive_path, "r:gz") as archive:
-            archive.extractall(prefix, filter="data")
-        _assert_bundle_inventory(prefix / "libexec/popcircles-python")
-        support = prefix / "share/popcircles"
-        data_home = root / "user data home"
-        data_root = data_home / "popcircles"
-        unrelated = root / "working directory outside checkout"
-        unrelated.mkdir()
-        if unrelated.is_relative_to(_ROOT):
-            _fail("release smoke working directory must be outside the checkout")
-        empty_path = root / "empty path"
-        empty_home = root / "empty home"
-        empty_path.mkdir()
-        empty_home.mkdir()
-        profile = root / "deny network.sb"
-        environment = {
-            "HOME": str(empty_home),
-            "PATH": str(empty_path),
-            "XDG_DATA_HOME": str(data_home),
-        }
-        _stage_support(support, boundary_text, use_existing=True)
-        _stage_user_data(data_root, support, boundary_text)
+        prefix = _extract_moved_prefix(archive_path, root, "pristine")
+        manifest_path = prefix / "share/popcircles/standalone-manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if evidence and manifest.get("worker_sha256") != evidence.get("worker_sha256"):
+            _fail("candidate manifest differs from candidate evidence")
+        if not (
+            prefix
+            / "libexec/python/lib/python3.14/site-packages/population_circles/data/registry.toml"
+        ).is_file():
+            _fail("candidate archive is missing the installed package support registry")
+        _assert_wheel_payload(prefix / "libexec/python")
+        _check_pristine_prefix(prefix, root)
+        fixture_prefix = _extract_moved_prefix(archive_path, root, "fixture")
+        context = _fixture_context(fixture_prefix, root)
+        _smoke_read_only_fixture(context)
+        if expected_distance is not None:
+            distance_path = context.working_directory / "paired distance result.json"
+            _run_archive_cli(context, list(SMOKE_DISTANCE_ARGS), stdout_path=distance_path)
+            archive_distance = _read_cli_json(
+                distance_path.read_text(encoding="utf-8"), "candidate archive distance command"
+            )
+            _assert_distance_parity(expected_distance, archive_distance)
+            print("wheel and candidate archive distance results match")
+        if evidence:
+            print(f"candidate archive digest verified: {archive_hash}")
+            print(f"candidate wheel digest verified: {evidence['wheel_sha256']}")
+            print(f"candidate worker identity verified: {evidence['worker_sha256']}")
+        _smoke_homebrew_candidate(archive_path, archive_hash)
 
-        context = SmokeContext(prefix, root, support, data_root, unrelated, profile, environment)
-        _smoke_saved_document(context)
-        cli = prefix / "bin/popcircles"
-        territory_share, result_path, image_path = _smoke_installed_search(cli, context)
-        print(f"installed search result: {result_path}")
-        print(f"fixture territory coverage: {territory_share}")
-        print(f"installed search map: valid PNG at {image_path}")
-        print("search ran from outside the checkout with an empty PATH and network denied")
+
+def smoke_release_packages(
+    wheel_path: Path,
+    wheel_evidence_path: Path,
+    archive_path: Path,
+    archive_evidence_path: Path,
+) -> None:
+    from repo_tools.release.wheel import TARGETS, smoke_install  # noqa: PLC0415 — breaks import cycle
+
+    wheel_path = wheel_path.resolve(strict=True)
+    wheel_evidence_path = wheel_evidence_path.resolve(strict=True)
+    wheel_evidence = json.loads(wheel_evidence_path.read_text(encoding="utf-8"))
+    wheel_hash = hashlib.sha256(wheel_path.read_bytes()).hexdigest()
+    if wheel_evidence.get("wheel_sha256") != wheel_hash:
+        _fail("wheel smoke input differs from its verified wheel evidence")
+    target = wheel_evidence.get("target")
+    if not isinstance(target, str) or target not in TARGETS:
+        _fail("wheel smoke evidence has an unsupported native target")
+    wheel_distance = smoke_install(wheel_path, target)
+    print(f"exact wheel smoke passed: {wheel_hash}")
+    smoke_candidate_archive(
+        archive_path,
+        archive_evidence_path,
+        wheel_evidence_path,
+        expected_distance=wheel_distance,
+    )
+
+
+def _candidate_homebrew_formula(archive_path: Path, archive_hash: str) -> str:
+    return (
+        "class PopcirclesCandidate < Formula\n"
+        '  desc "Local candidate archive smoke"\n'
+        '  homepage "https://github.com/turboBasic/PopCircles"\n'
+        '  version "0.4.2"\n'
+        f'  url "{archive_path.as_uri()}"\n'
+        f'  sha256 "{archive_hash}"\n'
+        "  preserve_rpath\n"
+        "  def install\n"
+        '    prefix.install Dir["*"]\n'
+        "  end\n"
+        "  test do\n"
+        '    assert_match version.to_s, shell_output("#{bin}/popcircles --version")\n'
+        '    commands = (prefix/"bin").children.map { |path| path.basename.to_s }.sort\n'
+        '    assert_equal ["popcircles"], commands\n'
+        "  end\n"
+        "end\n"
+    )
+
+
+def _smoke_homebrew_candidate(archive_path: Path, archive_hash: str) -> None:
+    if platform.system() != "Darwin":
+        return
+    brew = shutil.which("brew")
+    if brew is None:
+        _fail("Homebrew candidate smoke requires brew on macOS")
+    homebrew_root = _ROOT / "build"
+    with tempfile.TemporaryDirectory(prefix="homebrew-smoke-", dir=homebrew_root) as temporary:
+        root = Path(temporary)
+        tap_name = f"codex/popcircles-smoke-{os.urandom(8).hex()}"
+        tap_root = (
+            Path(subprocess.check_output([brew, "--repository"], text=True).strip())
+            / "Library/Taps/codex"
+            / f"homebrew-popcircles-smoke-{tap_name.rsplit('-', 1)[1]}"
+        )
+        formula_name = "popcircles-candidate"
+        formula_spec = f"{tap_name}/{formula_name}"
+        environment = {
+            **os.environ,
+            "HOMEBREW_DEVELOPER": "1",
+            "HOMEBREW_NO_AUTO_UPDATE": "1",
+            "HOMEBREW_CACHE": str(root / "cache"),
+            "HOMEBREW_TEMP": str(root / "temp"),
+        }
+        tapped = False
+        try:
+            subprocess.run([brew, "tap-new", "--no-git", tap_name], env=environment, check=True)
+            tapped = True
+            formula_path = tap_root / "Formula" / f"{formula_name}.rb"
+            formula = _candidate_homebrew_formula(archive_path, archive_hash)
+            formula_path.write_text(formula, encoding="utf-8")
+            if "  preserve_rpath\n" not in formula_path.read_text(encoding="utf-8"):
+                _fail("temporary Homebrew candidate formula does not preserve rpath")
+            print(f"Homebrew candidate formula verified: {formula_path} declares preserve_rpath")
+            installed = subprocess.run([brew, "install", formula_spec], env=environment, check=True)
+            print(f"Homebrew install exit code: {installed.returncode}")
+            tested = subprocess.run([brew, "test", formula_spec], env=environment, check=True)
+            print(f"Homebrew test exit code: {tested.returncode}")
+            print(f"local Homebrew formula passed using candidate SHA-256 {archive_hash}")
+        finally:
+            if tapped:
+                _cleanup_homebrew_candidate(brew, formula_spec, tap_name, tap_root, environment)
+
+
+def _cleanup_homebrew_candidate(
+    brew: str, formula_spec: str, tap_name: str, tap_root: Path, environment: dict[str, str]
+) -> None:
+    uninstalled = subprocess.run(
+        [brew, "uninstall", "--force", formula_spec], env=environment, check=False
+    )
+    remaining = subprocess.run(
+        [brew, "list", "--formula", "--versions", formula_spec],
+        env=environment,
+        capture_output=True,
+        check=False,
+    )
+    if remaining.returncode == 0:
+        _fail("temporary Homebrew candidate formula remained installed before untap")
+    print(
+        "Homebrew cleanup: uninstall exit code "
+        f"{uninstalled.returncode}; formula absence check exit code {remaining.returncode}"
+    )
+    untapped = subprocess.run([brew, "untap", "--force", tap_name], env=environment, check=True)
+    print(f"Homebrew temporary tap removal exit code: {untapped.returncode}")
+    if tap_root.exists():
+        _fail("temporary Homebrew candidate tap remained after smoke")
 
 
 def _smoke_installed_prefix(prefix: Path) -> None:
     prefix = prefix.resolve(strict=True)
     cli = prefix / "bin/popcircles"
-    runtime = prefix / "libexec/popcircles-python/popcircles-python"
+    python = prefix / "libexec/python/bin/python3.14"
     support = prefix / "share/popcircles"
     if not cli.is_file() or not os.access(cli, os.X_OK):
         _fail("installed Homebrew prefix does not expose executable bin/popcircles")
-    if not runtime.is_file() or not os.access(runtime, os.X_OK):
-        _fail("installed Homebrew prefix is missing its private Python runtime")
+    if not python.is_file() or not os.access(python, os.X_OK):
+        _fail("installed Homebrew prefix is missing its standalone Python runtime")
     if not (support / "data/registry.toml").is_file():
         _fail("installed Homebrew prefix is missing registered support resources")
     exposed = sorted(path.name for path in (prefix / "bin").iterdir())
@@ -716,7 +1134,7 @@ def _installed_country_search(
                 "country",
                 "smallest",
                 "--combination",
-                "private-runtime-fixture",
+                "standalone-fixture",
                 "--country",
                 "ZZ",
                 "--share",
@@ -746,43 +1164,6 @@ def _assert_installed_outputs(prefix: Path, data_root: Path, outputs: tuple[Path
         _fail("Homebrew smoke wrote caches inside the formula prefix")
 
 
-def _smoke_saved_document(context: SmokeContext) -> None:
-    document = context.root / "saved result.json"
-    document.write_text(json.dumps(_saved_fixture_document()), encoding="utf-8")
-    saved_map = context.root / "saved result map.png"
-    runtime = context.prefix / "libexec/popcircles-python/popcircles-python"
-    arguments = [
-        str(runtime),
-        "--document",
-        str(document),
-        "--support-root",
-        str(context.support),
-        "--data-root",
-        str(context.data_root),
-    ]
-    _run_frozen(
-        [arguments[0], "coverage", *arguments[1:]],
-        profile=context.profile,
-        root=context.root,
-        environment=context.environment,
-        cwd=context.working_directory,
-    )
-    updated = json.loads(document.read_text(encoding="utf-8"))
-    coverage = updated["result"].get("territory_share")
-    if not isinstance(coverage, (int, float)) or coverage <= 0:
-        _fail("saved-document coverage did not report positive fixture territory")
-    _run_frozen(
-        [arguments[0], "render", *arguments[1:], "--output", str(saved_map), "--no-coastlines"],
-        profile=context.profile,
-        root=context.root,
-        environment=context.environment,
-        cwd=context.working_directory,
-    )
-    if saved_map.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
-        _fail("saved-document render output is not a PNG")
-    print(f"saved-document coverage: {coverage}; render: valid PNG at {saved_map}")
-
-
 def _saved_fixture_document() -> dict[str, object]:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -804,142 +1185,26 @@ def _saved_fixture_document() -> dict[str, object]:
     }
 
 
-def _smoke_installed_search(cli: Path, context: SmokeContext) -> tuple[float, Path, Path]:
-    _run_frozen(
-        [
-            str(cli),
-            "--log-level",
-            "error",
-            "most-populous",
-            "--dataset",
-            _POPULATION_KEY,
-            "--radius-km",
-            "800",
-            "--map",
-        ],
-        profile=context.profile,
-        root=context.root,
-        environment=context.environment,
-        cwd=context.working_directory,
-    )
-    stem = "most-populous-800km-600arcmin"
-    result_path = context.working_directory / f"{stem}.json"
-    image_path = context.working_directory / f"{stem}.png"
-    result = json.loads(result_path.read_text(encoding="utf-8"))
-    territory_share = result["result"].get("territory_share")
-    if not isinstance(territory_share, (float, int)) or territory_share <= 0:
-        _fail("installed search did not report positive fixture territory coverage")
-    if image_path.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
-        _fail("installed search map output is not a PNG")
-    if not result_path.is_relative_to(context.root) or not image_path.is_relative_to(context.root):
-        _fail("installed search wrote outputs outside the isolated fixture root")
-    if result_path.is_relative_to(context.prefix) or image_path.is_relative_to(context.prefix):
-        _fail("installed search wrote outputs inside the installation prefix")
-    if (context.prefix / "out").exists() or (context.prefix / "cache").exists():
-        _fail("installed search wrote user data inside the installation prefix")
-    return float(territory_share), result_path, image_path
-
-
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--wheel", type=Path)
     parser.add_argument("--archive", type=Path)
+    parser.add_argument("--archive-evidence", type=Path)
+    parser.add_argument("--wheel-evidence", type=Path)
     parser.add_argument("--installed-prefix", type=Path)
     args = parser.parse_args()
     if args.installed_prefix is not None:
         _smoke_installed_prefix(args.installed_prefix)
         return
-    if args.archive is not None:
-        _smoke_release_archive(args.archive)
+    if args.wheel is not None:
+        if args.wheel_evidence is None or args.archive is None or args.archive_evidence is None:
+            _fail("wheel plus exact archive smoke requires both evidence files")
+        smoke_release_packages(args.wheel, args.wheel_evidence, args.archive, args.archive_evidence)
         return
-    if not _BUNDLE.is_dir():
-        _fail("private runtime bundle is missing; run `mise run package:python`")
-    _assert_bundle_inventory(_BUNDLE)
-    boundary_text = json.dumps(_FIXTURE, separators=(",", ":")) + "\n"
-    with tempfile.TemporaryDirectory(prefix="popcircles runtime smoke ") as temporary:
-        root = Path(temporary)
-        prefix = root / "relocated private installation with spaces"
-        bundle = prefix / "libexec/popcircles-python"
-        support = prefix / "share/popcircles"
-        data_home = root / "user data home"
-        data_root = data_home / "popcircles"
-        fixture_document = root / "un-enriched fixture.json"
-        document = root / "published result.json"
-        output = root / "rendered map.png"
-        empty_path = root / "empty path"
-        empty_home = root / "empty home"
-        sandbox_profile = root / "deny network.sb"
-        empty_path.mkdir()
-        empty_home.mkdir()
-        bundle.parent.mkdir(parents=True)
-        shutil.copytree(_BUNDLE, bundle)
-        _stage_support(support, boundary_text)
-        _stage_user_data(data_root, support, boundary_text)
-        payload = {
-            "schema_version": SCHEMA_VERSION,
-            "document": "circle",
-            "tool": "popcircles",
-            "tool_version": "0.1.0",
-            "earth_model": {"model": "sphere", "radius_km": _EARTH_RADIUS_KM},
-            "provenance": {
-                "digest": "fixture",
-                "decimation": 1,
-                "dataset": "population-count-2020-30arcsec",
-            },
-            "result": {
-                "requested": {"lat": 0.0, "lon": 0.0},
-                "centre": {"lat": 0.0, "lon": 0.0},
-                "row": 0,
-                "col": 0,
-                "radius_km": 800.0,
-                "population": 100.0,
-                "total_population": 1000.0,
-                "share_of_total": 0.1,
-            },
-        }
-        serialized_payload = json.dumps(payload)
-        fixture_document.write_text(serialized_payload, encoding="utf-8")
-        shutil.copyfile(fixture_document, document)
-        executable = bundle / "popcircles-python"
-        environment = {
-            "HOME": str(empty_home),
-            "PATH": str(empty_path),
-            "XDG_DATA_HOME": str(data_home),
-        }
-        common = [
-            str(executable),
-            "--document",
-            str(document),
-            "--support-root",
-            str(support),
-            "--data-root",
-            str(data_root),
-        ]
-        _run_frozen(
-            [*common[:1], "coverage", *common[1:]],
-            profile=sandbox_profile,
-            root=root,
-            environment=environment,
-        )
-        updated = json.loads(document.read_text(encoding="utf-8"))
-        territory_share = updated["result"].get("territory_share")
-        if not isinstance(territory_share, (float, int)) or territory_share <= 0:
-            _fail("coverage smoke did not add a positive territory_share")
-        _run_frozen(
-            [*common[:1], "render", *common[1:], "--output", str(output), "--no-coastlines"],
-            profile=sandbox_profile,
-            root=root,
-            environment=environment,
-        )
-        if output.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
-            _fail("render smoke output is not a PNG")
-
-        _smoke_installed_rust_map(
-            prefix=prefix,
-            root=root,
-            fixture_document=fixture_document,
-            profile=sandbox_profile,
-            environment=environment,
-        )
+    if args.archive is not None and args.archive_evidence is not None:
+        smoke_candidate_archive(args.archive, args.archive_evidence, args.wheel_evidence)
+        return
+    _fail("supply exact wheel and archive evidence, or an installed Homebrew prefix")
 
 
 if __name__ == "__main__":

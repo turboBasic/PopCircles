@@ -1,17 +1,12 @@
 use std::fs;
 use std::io::Write as _;
-use std::path::Path;
-use std::process::Command;
 
+use crate::checkout_runtime;
 use crate::failure::{EXIT_FAILURE, Failure};
 use crate::paths::RuntimePaths;
 
-/// Ask the private Python runtime to enrich one published result document.
-pub(crate) fn enrich_document(
-    document: &str,
-    runtime: &Path,
-    roots: &RuntimePaths,
-) -> Result<String, Failure> {
+/// Ask the checkout-only Python source adapter to enrich one published result document.
+pub(crate) fn enrich_document(document: &str, roots: &RuntimePaths) -> Result<String, Failure> {
     let mut temporary = tempfile::Builder::new()
         .prefix("popcircles-coverage-")
         .suffix(".json")
@@ -24,9 +19,7 @@ pub(crate) fn enrich_document(
         .flush()
         .map_err(|error| Failure::new(EXIT_FAILURE, &error))?;
     let document_path = temporary.into_temp_path();
-
-    let output = Command::new(runtime)
-        .arg("coverage")
+    let output = checkout_runtime::command(roots, "coverage")?
         .arg("--document")
         .arg(&document_path)
         .arg("--support-root")
@@ -36,10 +29,7 @@ pub(crate) fn enrich_document(
         .output()
         .map_err(|error| Failure {
             code: EXIT_FAILURE,
-            message: format!(
-                "could not run private Python coverage runtime at {}: {error}; install it with `mise run package:python`",
-                runtime.display()
-            ),
+            message: format!("could not run checkout Python coverage adapter: {error}"),
         })?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -50,16 +40,15 @@ pub(crate) fn enrich_document(
         };
         return Err(Failure {
             code: EXIT_FAILURE,
-            message: format!("private Python coverage runtime failed: {detail}"),
+            message: format!("checkout Python coverage adapter failed: {detail}"),
         });
     }
     std::io::stderr()
         .write_all(&output.stderr)
         .map_err(|error| Failure::new(EXIT_FAILURE, &error))?;
-
     fs::read_to_string(&document_path).map_err(|error| Failure {
         code: EXIT_FAILURE,
-        message: format!("private Python coverage runtime did not return its document: {error}"),
+        message: format!("checkout Python coverage adapter did not return its document: {error}"),
     })
 }
 
@@ -67,14 +56,15 @@ pub(crate) fn enrich_document(
 #[allow(clippy::expect_used)]
 mod tests {
     use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
 
     use super::*;
 
     fn roots(prefix: &Path) -> RuntimePaths {
         RuntimePaths {
-            support_root: prefix.join("share/popcircles"),
+            support_root: prefix.to_path_buf(),
             data_root: prefix.join("user data/popcircles"),
-            installed: true,
+            installed: false,
         }
     }
 
@@ -86,36 +76,43 @@ mod tests {
         fs::set_permissions(path, permissions).expect("runtime permissions");
     }
 
+    fn stage_source(roots: &RuntimePaths) {
+        let source = roots
+            .support_root
+            .join("python/src/repo_tools/checkout_runtime.py");
+        fs::create_dir_all(source.parent().expect("adapter has parent")).expect("adapter dir");
+        fs::write(source, "").expect("stage adapter source");
+    }
+
     #[test]
-    fn installed_runtime_receives_a_closed_temporary_document_and_both_roots() {
+    fn checkout_adapter_receives_a_temporary_document_and_both_roots() {
         let temporary = tempfile::tempdir().expect("temporary directory");
-        let prefix = temporary.path().join("installed prefix with spaces");
-        let roots = roots(&prefix);
-        let runtime = roots.private_runtime();
+        let roots = roots(temporary.path());
+        let runtime = roots.support_root.join(".venv/bin/python");
         let arguments = temporary.path().join("arguments.txt");
         let marker = arguments.display().to_string();
         executable(
             &runtime,
             &format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{marker}'\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--document\" ]; then document=$2; fi\n  shift\ndone\nprintf '{{\"result\":{{\"territory_share\":0.5}}}}\\n' > \"$document\"\n"
+                "#!/bin/sh\nif [ \"$1\" != \"-m\" ] || [ \"$2\" != \"repo_tools.checkout_runtime\" ]; then exit 10; fi\nshift 2\noperation=$1\nshift\nprintf '%s\\n' \"$operation\" \"$@\" > '{marker}'\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--document\" ]; then document=$2; fi\n  shift\ndone\nprintf '{{\"result\":{{\"territory_share\":0.5}}}}\\n' > \"$document\"\n"
             ),
         );
+        stage_source(&roots);
 
-        let enriched = enrich_document("{\"result\":{}}", &runtime, &roots)
-            .expect("coverage runtime succeeds");
+        let enriched = enrich_document("{\"result\":{}}", &roots).expect("adapter succeeds");
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&enriched).expect("valid document")["result"]
                 ["territory_share"],
             0.5
         );
-        let received = fs::read_to_string(arguments).expect("runtime arguments");
+        let received = fs::read_to_string(arguments).expect("adapter arguments");
         let received = received.lines().collect::<Vec<_>>();
         assert_eq!(received[0], "coverage");
         assert_eq!(received[1], "--document");
         assert!(
             Path::new(received[2])
                 .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+                .is_some_and(|ext| ext == "json")
         );
         assert_eq!(received[3], "--support-root");
         assert_eq!(received[4], roots.support_root.display().to_string());
@@ -124,21 +121,24 @@ mod tests {
     }
 
     #[test]
-    fn missing_private_runtime_is_a_failure() {
+    fn installed_rust_presentation_cannot_launch_a_checkout_adapter() {
         let temporary = tempfile::tempdir().expect("temporary directory");
-        let roots = roots(&temporary.path().join("prefix with spaces"));
-        let failure = enrich_document("{}", &roots.private_runtime(), &roots)
-            .expect_err("missing executable fails");
-        assert!(failure.message.contains("private Python coverage runtime"));
+        let mut roots = roots(temporary.path());
+        roots.installed = true;
+        let failure = enrich_document("{}", &roots).expect_err("installed adapter is refused");
+        assert!(failure.message.contains("checkout-only"));
     }
 
     #[test]
-    fn failed_private_runtime_preserves_its_diagnostic() {
+    fn failed_checkout_adapter_preserves_its_diagnostic() {
         let temporary = tempfile::tempdir().expect("temporary directory");
-        let roots = roots(&temporary.path().join("prefix with spaces"));
-        let runtime = roots.private_runtime();
-        executable(&runtime, "#!/bin/sh\necho coverage exploded >&2\nexit 7\n");
-        let failure = enrich_document("{}", &runtime, &roots).expect_err("runtime fails");
+        let roots = roots(temporary.path());
+        executable(
+            &roots.support_root.join(".venv/bin/python"),
+            "#!/bin/sh\necho coverage exploded >&2\nexit 7\n",
+        );
+        stage_source(&roots);
+        let failure = enrich_document("{}", &roots).expect_err("adapter fails");
         assert!(failure.message.contains("coverage exploded"));
     }
 }

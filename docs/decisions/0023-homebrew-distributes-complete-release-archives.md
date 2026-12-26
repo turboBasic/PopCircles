@@ -1,12 +1,15 @@
 ---
 id: 0023
-status: accepted
+status: superseded
 date: 2026-11-30
 scope: architecture
 tags: [adr, popcircles]
+superseded_by: 0026
 ---
 
 # ADR 0023 — Homebrew installs the complete release archive
+
+> Superseded by [ADR 0026](0026-homebrew-installs-the-complete-release-archive.md).
 
 ## Decision
 

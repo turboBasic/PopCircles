@@ -1,5 +1,6 @@
 mod args;
 pub mod boundaries;
+mod checkout_runtime;
 mod commands;
 mod config;
 mod country_breakdown;
@@ -14,6 +15,7 @@ mod paths;
 mod prepared;
 mod registry;
 mod settlements;
+mod worker;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -283,10 +285,14 @@ fn main() -> ExitCode {
     // The first statement, before argument parsing: elapsed is measured from the process
     // started, and a clock started after `Cli::parse()` and the install is not that.
     let started = Instant::now();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--worker")) {
+        return worker::run(started);
+    }
     let cli = Cli::parse();
     StderrLog::install(started, cli.log.log_level);
 
-    match run(cli.command, cli.config.as_deref()) {
+    let roots = crate::paths::RuntimePaths::discover();
+    match run(cli.command, cli.config.as_deref(), &roots, true) {
         Ok(json) => {
             println!("{json}");
             ExitCode::SUCCESS
@@ -298,14 +304,18 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(command: Command, config_path: Option<&std::path::Path>) -> Result<String, Failure> {
-    let roots = crate::paths::RuntimePaths::discover();
+fn run(
+    command: Command,
+    config_path: Option<&std::path::Path>,
+    roots: &crate::paths::RuntimePaths,
+    presentation: bool,
+) -> Result<String, Failure> {
     let rebuild_invalid_world_cache = matches!(
         &command,
         Command::MostPopulous { cached, .. } | Command::SmallestForShare { cached, .. }
             if cached.table.cache == std::path::Path::new(DEFAULT_CACHE)
     );
-    let command = user_data_defaults(command, &roots);
+    let command = user_data_defaults(command, roots);
     let command = select_world_dataset(command, config_path)?;
     let combined_map = combined_map_request(&command);
     prepare_world_search_table(&command, rebuild_invalid_world_cache)?;
@@ -317,19 +327,19 @@ fn run(command: Command, config_path: Option<&std::path::Path>) -> Result<String
                 command: CountryCommand::Smallest { .. }
             }
     );
-    let document = dispatch(command, config_path, &roots)?;
-    let document = if needs_coverage {
-        coverage::enrich_document(&document, &roots.private_runtime(), &roots)?
+    let document = dispatch(command, config_path, roots)?;
+    let document = if presentation && needs_coverage {
+        coverage::enrich_document(&document, roots)?
     } else {
         document
     };
-    if let Some(request) = combined_map {
+    if presentation && let Some(request) = combined_map {
         let map_path = commands::map::save_combined(
             &document,
             &request.stem,
             request.output.as_deref(),
             request.map_output.as_deref(),
-            &roots,
+            roots,
         )?;
         eprintln!("Map saved to {}", map_path.display());
     }

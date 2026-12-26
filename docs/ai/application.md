@@ -134,12 +134,13 @@ The search library has two clients: the CLI and the renderer. The renderer depen
 results; the CLI depends on the domain; the domain depends on neither client. Reversing one of these
 dependencies changes the architecture.
 
-Rust coordinates installed-user workflows through private Python support, passing the library-owned
-published result document for territory coverage and rendering. Python does not call Rust back in
-these workflows; the maintainer Gallery keeps its separate Python-led workflow
-([ADR 0022](../decisions/0022-rust-coordinates-installed-user-workflows.md)). Python calculates
-geometric territory coverage from published circle answers and registered GISCO geometry, as recorded
-in [ADR 0020](../decisions/0020-python-calculates-territory-coverage.md).
+At the distribution cutover, Python coordinates installed-user workflows and invokes Rust for numerical
+operations through a private, versioned worker protocol. The existing released route remains supported
+until the native platform gates pass. Rust owns population numeric work, raster and cache handling, and
+search ledgers; Python owns orchestration, territory coverage, and rendering. The maintainer Gallery
+keeps its separate Python-led workflow ([ADR 0024](../decisions/0024-python-coordinates-installed-user-workflows.md)).
+Python calculates geometric territory coverage from published circle answers and registered GISCO
+geometry, as recorded in [ADR 0020](../decisions/0020-python-calculates-territory-coverage.md).
 
 Installed workflows resolve committed configuration and the coastline from the executable's support
 tree, while fetched datasets and generated search data live under the user's data root. Python support
@@ -229,10 +230,13 @@ Preserve source feature identities and geometric overlaps; GISCO features are no
 
 ## Language split
 
-Rust owns population numeric work: geodesy, raster ingest, tables, kernels, search, and the CLI. One-off
-utilities must reuse Rust's raster reader rather than introduce a second raster stack. Python renders
-figures, coordinates combined workflows by invoking the Rust CLI, and calculates geometric territory
-coverage from published circle answers and registered GISCO geometry under the narrow exception in
+Rust owns population numeric work: geodesy, raster ingest, tables, kernels, search, and the private
+worker. One-off utilities must reuse Rust's raster reader rather than introduce a second raster stack.
+Python owns installed orchestration and coordinates checkout workflows through the Rust numeric worker.
+The contributor Rust CLI can call a checkout-only adapter in the pinned development environment for
+coverage and rendering; that adapter is excluded from installed wheels and archives. Python also
+renders figures and calculates geometric territory coverage from
+published circle answers and registered GISCO geometry under the narrow exception in
 [ADR 0020](../decisions/0020-python-calculates-territory-coverage.md). It may read registered terrain
 rasters only to present map relief ([ADR 0021](../decisions/0021-python-reads-terrain-for-map-presentation.md)).
 Python must not read population rasters, cache headers, or ledger contents. Rust builds and runs without

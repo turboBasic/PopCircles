@@ -23,7 +23,7 @@ def _enrich_file(document_path: Path, support_root: Path, data_root: Path) -> No
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="popcircles-python")
+    parser = argparse.ArgumentParser(prog="popcircles-checkout-runtime")
     parser.add_argument("operation", choices=("coverage", "render"))
     parser.add_argument("--document", required=True, type=Path)
     parser.add_argument("--support-root", required=True, type=Path)

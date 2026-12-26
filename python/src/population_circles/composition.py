@@ -1,6 +1,6 @@
+import sys
 from pathlib import Path
 
-import typer
 from shapely.geometry.base import BaseGeometry
 
 from population_circles.application.ports import PopulationRunner
@@ -36,6 +36,10 @@ from population_circles.runtime_composition import (
 )
 
 
+def report_progress(message: str) -> None:
+    sys.stderr.write(f"{message}\n")
+
+
 def render_map_collaborators(
     support_root: Path | None = None, data_root: Path | None = None
 ) -> RenderMapCollaborators:
@@ -43,7 +47,9 @@ def render_map_collaborators(
 
 
 def circle_result_collaborators(
-    support_root: Path | None = None, data_root: Path | None = None
+    support_root: Path | None = None,
+    data_root: Path | None = None,
+    run_population_command: PopulationRunner | None = None,
 ) -> CircleResultCollaborators:
     registry = load() if support_root is None else load(support_root)
 
@@ -59,7 +65,11 @@ def circle_result_collaborators(
         )
 
     return CircleResultCollaborators(
-        run_population_command=popcircles_cli.invoke_popcircles_cli,
+        run_population_command=(
+            run_population_command
+            if run_population_command is not None
+            else popcircles_cli.invoke_popcircles_cli
+        ),
         load_boundaries=load_boundaries,
         publish_file=write_bytes_atomically,
     )
@@ -116,11 +126,11 @@ def gallery_build_collaborators(
         country_sweep=CountrySweepCollaborators(
             set(presentation.gallery.excluded_country_ids),
             enrich_saved_document,
-            lambda message: typer.echo(message, err=True),
+            report_progress,
         ),
         build_frontend=gallery_output.build_frontend,
         write_header=gallery_output.write_header_background,
         render_documents=render_gallery_documents,
         page_data=gallery_page_data.page_data,
-        report=lambda message: typer.echo(message, err=True),
+        report=report_progress,
     )

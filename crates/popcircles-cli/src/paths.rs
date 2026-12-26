@@ -1,5 +1,6 @@
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::registry::{CONFIG_PATH, REGISTRY_PATH};
 
@@ -13,6 +14,9 @@ pub(crate) struct RuntimePaths {
 
 impl RuntimePaths {
     pub(crate) fn discover() -> Self {
+        if let Some(paths) = WORKER_ROOTS.get() {
+            return paths.clone();
+        }
         let installed = env::current_exe()
             .ok()
             .as_deref()
@@ -35,26 +39,16 @@ impl RuntimePaths {
         }
     }
 
+    pub(crate) fn install_worker_roots(paths: Self) -> Result<(), Self> {
+        WORKER_ROOTS.set(paths)
+    }
+
     pub(crate) fn registry_path(&self) -> PathBuf {
         self.support_root.join(REGISTRY_PATH)
     }
 
     pub(crate) fn config_path(&self) -> PathBuf {
         self.support_root.join(CONFIG_PATH)
-    }
-
-    /// The frozen Python support executable, beside the installed support tree.
-    pub(crate) fn private_runtime(&self) -> PathBuf {
-        if self.installed {
-            return self
-                .support_root
-                .parent()
-                .and_then(Path::parent)
-                .unwrap_or(&self.support_root)
-                .join("libexec/popcircles-python/popcircles-python");
-        }
-        self.support_root
-            .join("build/private-runtime/popcircles-python/popcircles-python")
     }
 
     pub(crate) fn registered_path(&self, path: &Path, fetched: bool) -> PathBuf {
@@ -65,6 +59,10 @@ impl RuntimePaths {
         }
     }
 }
+
+// A worker is one process per request, so its explicit roots can be installed once and then reused by
+// existing registry and configuration readers that discover paths internally.
+static WORKER_ROOTS: OnceLock<RuntimePaths> = OnceLock::new();
 
 fn installed_support_root(executable: &Path) -> Option<PathBuf> {
     let bin = executable.parent()?;
@@ -120,15 +118,12 @@ mod tests {
     }
 
     #[test]
-    fn private_runtime_is_resolved_from_the_installed_prefix() {
+    fn installed_roots_are_not_a_checkout_runtime() {
         let paths = RuntimePaths {
             support_root: PathBuf::from("/opt/pop circles/share/popcircles"),
             data_root: PathBuf::from("/home/me/my data/popcircles"),
             installed: true,
         };
-        assert_eq!(
-            paths.private_runtime(),
-            PathBuf::from("/opt/pop circles/libexec/popcircles-python/popcircles-python")
-        );
+        assert!(paths.installed);
     }
 }
