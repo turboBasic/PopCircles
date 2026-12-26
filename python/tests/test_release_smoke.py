@@ -14,10 +14,13 @@ def workflow(name: str) -> str:
     return (WORKFLOWS / name).read_text(encoding="utf-8")
 
 
-def test_homebrew_smoke_defaults_to_an_existing_tap_ref() -> None:
+def test_homebrew_smoke_calls_the_native_candidate_workflow() -> None:
     text = workflow("homebrew-smoke.yml")
-    assert re.search(r"^\s*default: main$", text, re.MULTILINE)
-    assert "TAP_REF: ${{ github.event.inputs.tap_ref || 'main' }}" in text
+    assert set(jobs_of(text)) == {"build"}
+    assert "uses: ./.github/workflows/build-binaries.yml" in text
+    assert "standalone_candidate: true" in text
+    assert "tap_ref:" not in text
+    assert "workflow_dispatch:" not in text
 
 
 def subjects(found: list[str]) -> list[str]:
