@@ -115,6 +115,7 @@ def trust_publish(
     bundle: Annotated[Path, typer.Option("--bundle")],
     tag: Annotated[str, typer.Option("--tag")],
     commit: Annotated[str, typer.Option("--commit")],
+    run_id: Annotated[int, typer.Option("--run-id")],
 ) -> None:
     raise typer.Exit(
         trust_impl.main(
@@ -128,6 +129,8 @@ def trust_publish(
                 tag,
                 "--commit",
                 commit,
+                "--run-id",
+                str(run_id),
             ]
         )
     )

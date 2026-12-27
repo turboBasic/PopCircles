@@ -353,7 +353,7 @@ def test_trust_assets_dispatch_forwards_run_identity(
             "--directory",
             str(tmp_path / "dist"),
             "--tag",
-            "v0.4.6",
+            "v0.4.7",
             "--commit",
             "a" * 40,
             "--run-id",
@@ -367,9 +367,55 @@ def test_trust_assets_dispatch_forwards_run_identity(
         "--directory",
         str(tmp_path / "dist"),
         "--tag",
-        "v0.4.6",
+        "v0.4.7",
         "--commit",
         "a" * 40,
         "--run-id",
         "456",
+    ]
+
+
+def test_trust_publish_dispatch_forwards_run_identity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    received: list[str] = []
+
+    def capture(arguments: list[str] | None = None) -> int:
+        received.extend(arguments or [])
+        return 0
+
+    monkeypatch.setattr(release_trust, "main", capture)
+    result = runner.invoke(
+        cli.app,
+        [
+            "release",
+            "trust",
+            "publish",
+            "--directory",
+            str(tmp_path / "dist"),
+            "--bundle",
+            str(tmp_path / release_trust.BUNDLE),
+            "--tag",
+            "v0.4.7",
+            "--commit",
+            "a" * 40,
+            "--run-id",
+            "789",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert received == [
+        "publish",
+        "--directory",
+        str(tmp_path / "dist"),
+        "--bundle",
+        str(tmp_path / release_trust.BUNDLE),
+        "--tag",
+        "v0.4.7",
+        "--commit",
+        "a" * 40,
+        "--run-id",
+        "789",
     ]
