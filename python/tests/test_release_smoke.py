@@ -220,6 +220,8 @@ def test_the_attest_job_names_each_payload_subject() -> None:
     inventory = next(
         i for i, s in enumerate(steps) if "mise run release:trust -- assets --directory dist" in s
     )
+    assert "run: mise run release:trust -- assets --directory dist" in steps[inventory]
+    assert all(f"--{name}" not in steps[inventory] for name in ("tag", "commit", "run-id"))
     signing = steps.index(step)
     verification = next(
         i
