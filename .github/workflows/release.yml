@@ -138,11 +138,7 @@ jobs:
             --tag "$TAG" --commit "$COMMIT" --run-id "$RUN_ID"
 
       - name: Confirm the exact release payload inventory and digests
-        env:
-          TAG: ${{ github.ref_name }}
-          COMMIT: ${{ github.sha }}
-          RUN_ID: ${{ github.run_id }}
-        run: mise run release:trust -- assets --directory dist --tag "$TAG" --commit "$COMMIT" --run-id "$RUN_ID"
+        run: mise run release:trust -- assets --directory dist
 
       - name: Attest the exact release payloads
         id: attest
