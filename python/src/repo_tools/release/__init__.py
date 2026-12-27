@@ -65,9 +65,15 @@ def trust_assets(
     bundle: Annotated[Path | None, typer.Option("--bundle")] = None,
     tag: Annotated[str | None, typer.Option("--tag")] = None,
     commit: Annotated[str | None, typer.Option("--commit")] = None,
+    run_id: Annotated[int | None, typer.Option("--run-id")] = None,
 ) -> None:
     arguments = ["assets", "--directory", str(directory)]
-    for name, value in (("--bundle", bundle), ("--tag", tag), ("--commit", commit)):
+    for name, value in (
+        ("--bundle", bundle),
+        ("--tag", tag),
+        ("--commit", commit),
+        ("--run-id", run_id),
+    ):
         if value is not None:
             arguments.extend((name, str(value)))
     raise typer.Exit(trust_impl.main(arguments))

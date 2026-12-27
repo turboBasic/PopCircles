@@ -56,7 +56,7 @@ def test_agent_help_lists_both_commands() -> None:
 def test_trust_assets_help_lists_provenance_options() -> None:
     result = runner.invoke(cli.app, ["release", "trust", "assets", "--help"])
     assert result.exit_code == 0
-    options = ("--directory", "--bundle", "--tag", "--commit")
+    options = ("--directory", "--bundle", "--tag", "--commit", "--run-id")
     assert all(option in unstyled(result.output) for option in options)
 
 
@@ -330,4 +330,46 @@ def test_trust_manifest_dispatch_forwards_release_inputs(
         "a" * 40,
         "--run-id",
         "123",
+    ]
+
+
+def test_trust_assets_dispatch_forwards_run_identity(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    received: list[str] = []
+
+    def capture(arguments: list[str] | None = None) -> int:
+        received.extend(arguments or [])
+        return 0
+
+    monkeypatch.setattr(release_trust, "main", capture)
+    result = runner.invoke(
+        cli.app,
+        [
+            "release",
+            "trust",
+            "assets",
+            "--directory",
+            str(tmp_path / "dist"),
+            "--tag",
+            "v0.4.5",
+            "--commit",
+            "a" * 40,
+            "--run-id",
+            "456",
+        ],
+    )
+
+    assert result.exit_code == 0
+    assert received == [
+        "assets",
+        "--directory",
+        str(tmp_path / "dist"),
+        "--tag",
+        "v0.4.5",
+        "--commit",
+        "a" * 40,
+        "--run-id",
+        "456",
     ]
