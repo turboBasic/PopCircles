@@ -167,7 +167,7 @@ def test_homebrew_candidate_smoke_requires_brew_only_on_macos(
         )
 
 
-def test_smoke_release_packages_runs_exact_wheel_then_archive(
+def test_smoke_release_packages_reuses_exact_wheel_evidence_for_archive(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     wheel = tmp_path / "popcircles.whl"
@@ -178,6 +178,13 @@ def test_smoke_release_packages_runs_exact_wheel_then_archive(
             {
                 "target": "aarch64-apple-darwin",
                 "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+                "wheel_smoke": {
+                    "wheel_sha256": hashlib.sha256(wheel.read_bytes()).hexdigest(),
+                    "distance_by_python": {
+                        version: {"document": "distance", "result": {"km": 6505.9}}
+                        for version in ("3.14.11", "3.15.3")
+                    },
+                },
             }
         ),
         encoding="utf-8",
@@ -190,9 +197,8 @@ def test_smoke_release_packages_runs_exact_wheel_then_archive(
 
     wheel_distance: dict[str, object] = {"document": "distance", "result": {"km": 6505.9}}
 
-    def smoke_install(path: Path, target: str) -> dict[str, object]:
-        calls.append(("wheel", (path, target)))
-        return wheel_distance
+    def reject_wheel_install(*_: object, **__: object) -> Never:
+        pytest.fail("paired archive smoke must reuse the exact wheel evidence")
 
     def smoke_archive(
         path: Path,
@@ -203,25 +209,111 @@ def test_smoke_release_packages_runs_exact_wheel_then_archive(
     ) -> None:
         calls.append(("archive", (path, evidence, verified_wheel, expected_distance)))
 
-    monkeypatch.setattr("repo_tools.release.wheel.smoke_install", smoke_install)
+    monkeypatch.setattr("repo_tools.release.wheel._smoke_install", reject_wheel_install)
     monkeypatch.setattr(package_smoke, "smoke_candidate_archive", smoke_archive)
 
     package_smoke.smoke_release_packages(wheel, wheel_evidence, archive, archive_evidence)
 
     assert calls == [
-        ("wheel", (wheel.resolve(), "aarch64-apple-darwin")),
         ("archive", (archive, archive_evidence, wheel_evidence.resolve(), wheel_distance)),
     ]
 
 
-def test_paired_smoke_rejects_different_wheel_and_archive_distance_results() -> None:
+def test_paired_smoke_rejects_different_wheel_and_archive_distance_results(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     wheel_result: dict[str, object] = {"document": "distance", "result": {"km": 6505.9}}
-    archive_result: dict[str, object] = {"document": "distance", "result": {"km": 6505.8}}
+    archive_result = {"document": "distance", "result": {"km": 6505.8}}
+
+    wheel = tmp_path / "popcircles.whl"
+    wheel.write_bytes(b"exact final wheel")
+    wheel_hash = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    wheel_evidence = tmp_path / "wheel-evidence.json"
+    wheel_evidence.write_text(
+        json.dumps(
+            {
+                "target": "aarch64-apple-darwin",
+                "wheel_sha256": wheel_hash,
+                "worker_final_sha256": "worker-sha256",
+                "wheel_smoke": {
+                    "wheel_sha256": wheel_hash,
+                    "distance_by_python": dict.fromkeys(("3.14.11", "3.15.3"), wheel_result),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    archive = tmp_path / "candidate.tar.gz"
+    archive.write_bytes(b"candidate archive")
+    archive_evidence = tmp_path / "candidate.json"
+    archive_evidence.write_text(
+        json.dumps(
+            {
+                "archive_sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+                "wheel_sha256": wheel_hash,
+                "worker_sha256": "worker-sha256",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def extract_prefix(_archive: Path, root: Path, name: str) -> Path:
+        prefix = root / name
+        prefix.mkdir()
+        (prefix / "share/popcircles").mkdir(parents=True)
+        (prefix / "share/popcircles/standalone-manifest.json").write_text(
+            json.dumps({"worker_sha256": "worker-sha256"}), encoding="utf-8"
+        )
+        (prefix / "libexec/python/lib/python3.14/site-packages/population_circles/data").mkdir(
+            parents=True
+        )
+        (
+            prefix
+            / "libexec/python/lib/python3.14/site-packages/population_circles/data/registry.toml"
+        ).touch()
+        return prefix
+
+    class Context(package_smoke.SmokeContext):
+        pass
+
+    context = Context(
+        prefix=tmp_path,
+        root=tmp_path,
+        support=tmp_path,
+        data_root=tmp_path,
+        working_directory=tmp_path,
+        profile=tmp_path / "profile",
+        environment={},
+    )
+
+    def run_archive(
+        _context: package_smoke.SmokeContext,
+        _arguments: list[str],
+        *,
+        stdout_path: Path,
+    ) -> None:
+        stdout_path.write_text(json.dumps(archive_result), encoding="utf-8")
+
+    def no_op(*_args: object) -> None:
+        pass
+
+    def fixture_context(*_args: object) -> Context:
+        return context
+
+    def reject_wheel_install(*_: object, **__: object) -> Never:
+        pytest.fail("paired archive smoke must reuse the exact wheel evidence")
+
+    monkeypatch.setattr("repo_tools.release.wheel._smoke_install", reject_wheel_install)
+    monkeypatch.setattr(package_smoke, "_extract_moved_prefix", extract_prefix)
+    monkeypatch.setattr(package_smoke, "_assert_wheel_payload", no_op)
+    monkeypatch.setattr(package_smoke, "_check_pristine_prefix", no_op)
+    monkeypatch.setattr(package_smoke, "_fixture_context", fixture_context)
+    monkeypatch.setattr(package_smoke, "_smoke_read_only_fixture", no_op)
+    monkeypatch.setattr(package_smoke, "_run_archive_cli", run_archive)
+    monkeypatch.setattr(package_smoke, "_smoke_homebrew_candidate", no_op)
 
     with pytest.raises(RuntimeError, match="wheel and candidate archive distance results differ"):
-        package_smoke._assert_distance_parity(  # noqa: SLF001 — test paired result validation
-            wheel_result, archive_result
-        )
+        package_smoke.smoke_release_packages(wheel, wheel_evidence, archive, archive_evidence)
 
 
 def test_smoke_release_packages_rejects_wheel_evidence_mismatch(
@@ -238,9 +330,83 @@ def test_smoke_release_packages_rejects_wheel_evidence_mismatch(
     def reject_smoke_install(*_: object, **__: object) -> Never:
         pytest.fail("mismatched wheel must not run")
 
-    monkeypatch.setattr("repo_tools.release.wheel.smoke_install", reject_smoke_install)
+    monkeypatch.setattr("repo_tools.release.wheel._smoke_install", reject_smoke_install)
 
     with pytest.raises(RuntimeError, match="differs from its verified wheel evidence"):
+        package_smoke.smoke_release_packages(
+            wheel, wheel_evidence, tmp_path / "candidate.tar.gz", tmp_path / "candidate.json"
+        )
+
+
+def test_smoke_release_packages_rejects_distance_evidence_for_another_wheel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wheel = tmp_path / "popcircles.whl"
+    wheel.write_bytes(b"exact final wheel")
+    wheel_hash = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    wheel_evidence = tmp_path / "wheel-evidence.json"
+    wheel_evidence.write_text(
+        json.dumps(
+            {
+                "target": "aarch64-apple-darwin",
+                "wheel_sha256": wheel_hash,
+                "wheel_smoke": {
+                    "wheel_sha256": "0" * 64,
+                    "distance_by_python": {
+                        version: {"document": "distance"} for version in ("3.14.11", "3.15.3")
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def reject_smoke_install(*_: object, **__: object) -> Never:
+        pytest.fail("mismatched wheel distance evidence must be rejected before smoke")
+
+    monkeypatch.setattr("repo_tools.release.wheel._smoke_install", reject_smoke_install)
+
+    with pytest.raises(
+        RuntimeError, match="wheel distance evidence differs from its verified wheel"
+    ):
+        package_smoke.smoke_release_packages(
+            wheel, wheel_evidence, tmp_path / "candidate.tar.gz", tmp_path / "candidate.json"
+        )
+
+
+def test_smoke_release_packages_rejects_mismatched_runtime_distance_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wheel = tmp_path / "popcircles.whl"
+    wheel.write_bytes(b"exact final wheel")
+    wheel_hash = hashlib.sha256(wheel.read_bytes()).hexdigest()
+    wheel_evidence = tmp_path / "wheel-evidence.json"
+    wheel_evidence.write_text(
+        json.dumps(
+            {
+                "target": "aarch64-apple-darwin",
+                "wheel_sha256": wheel_hash,
+                "wheel_smoke": {
+                    "wheel_sha256": wheel_hash,
+                    "distance_by_python": {
+                        "3.14.11": {"document": "distance", "result": {"km": 6505.9}},
+                        "3.15.3": {"document": "distance", "result": {"km": 6505.8}},
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def reject_wheel_install(*_: object, **__: object) -> Never:
+        pytest.fail("runtime evidence must be rejected before archive smoke")
+
+    monkeypatch.setattr("repo_tools.release.wheel._smoke_install", reject_wheel_install)
+
+    with pytest.raises(
+        RuntimeError,
+        match="verified wheel returned different results across supported Python versions",
+    ):
         package_smoke.smoke_release_packages(
             wheel, wheel_evidence, tmp_path / "candidate.tar.gz", tmp_path / "candidate.json"
         )

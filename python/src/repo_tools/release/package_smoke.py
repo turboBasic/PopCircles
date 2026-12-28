@@ -764,7 +764,7 @@ def smoke_release_packages(
     archive_path: Path,
     archive_evidence_path: Path,
 ) -> None:
-    from repo_tools.release.wheel import TARGETS, smoke_install  # noqa: PLC0415 — breaks import cycle
+    from repo_tools.release.wheel import PYTHON_VERSIONS, TARGETS  # noqa: PLC0415 — breaks import cycle
 
     wheel_path = wheel_path.resolve(strict=True)
     wheel_evidence_path = wheel_evidence_path.resolve(strict=True)
@@ -775,7 +775,24 @@ def smoke_release_packages(
     target = wheel_evidence.get("target")
     if not isinstance(target, str) or target not in TARGETS:
         _fail("wheel smoke evidence has an unsupported native target")
-    wheel_distance = smoke_install(wheel_path, target)
+    wheel_smoke_value = wheel_evidence.get("wheel_smoke")
+    if not isinstance(wheel_smoke_value, dict):
+        _fail("wheel distance evidence differs from its verified wheel")
+    wheel_smoke = cast(dict[str, object], wheel_smoke_value)
+    if wheel_smoke.get("wheel_sha256") != wheel_hash:
+        _fail("wheel distance evidence differs from its verified wheel")
+    distance_by_python_value = wheel_smoke.get("distance_by_python")
+    if not isinstance(distance_by_python_value, dict):
+        _fail("wheel distance evidence does not cover the supported Python versions")
+    distance_by_python = cast(dict[str, object], distance_by_python_value)
+    if set(distance_by_python) != set(PYTHON_VERSIONS):
+        _fail("wheel distance evidence does not cover the supported Python versions")
+    distances = tuple(distance_by_python[version] for version in PYTHON_VERSIONS)
+    if any(not isinstance(distance, dict) for distance in distances):
+        _fail("wheel distance evidence contains an invalid result")
+    wheel_distance = cast(dict[str, object], distances[0])
+    if any(distance != wheel_distance for distance in distances[1:]):
+        _fail("verified wheel returned different results across supported Python versions")
     print(f"exact wheel smoke passed: {wheel_hash}")
     smoke_candidate_archive(
         archive_path,

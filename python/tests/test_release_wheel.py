@@ -1,6 +1,8 @@
 import hashlib
+import json
 import platform
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from typing import cast
@@ -80,6 +82,7 @@ def test_wheel_public_commands_use_network_isolated_smoke(
     monkeypatch.setattr(wheel, "run_frozen", fake_run_frozen)
 
     interpreter = tmp_path / "mise-python" / "bin" / "python"
+    wheel_installs: list[Path] = []
 
     def fake_subprocess_run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         if command[:2] == ["uv", "venv"]:
@@ -89,6 +92,8 @@ def test_wheel_public_commands_use_network_isolated_smoke(
             interpreter.touch()
             (environment / "bin/python").symlink_to(interpreter)
             (environment / "bin/popcircles").touch()
+        elif command[:3] == ["uv", "pip", "install"]:
+            wheel_installs.append(Path(command[4]))
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(subprocess, "run", fake_subprocess_run)
@@ -120,3 +125,74 @@ def test_wheel_public_commands_use_network_isolated_smoke(
     mounts = tuple(cast(tuple[Path, ...], call[1]["read_only_mounts"]) for call in frozen_calls)
     assert tuple(mount[0] for mount in mounts) == expected_environments
     assert all(mount[1] == interpreter.parent.parent for mount in mounts)
+    assert tuple(path.parents[1].name for path in wheel_installs) == versions
+
+
+def test_wheel_evidence_binds_each_runtime_result_to_the_exact_wheel(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    wheel_directory = tmp_path / "wheels"
+    wheel_directory.mkdir()
+    wheel_file = wheel_directory / "popcircles.whl"
+    wheel_file.write_bytes(b"exact final wheel")
+    worker = tmp_path / "worker"
+    worker.write_bytes(b"worker")
+    evidence_path = tmp_path / "wheel-evidence.json"
+    results: dict[str, dict[str, object]] = {
+        version: {"document": "distance", "python": version} for version in wheel.PYTHON_VERSIONS
+    }
+    inspected: list[tuple[Path, str]] = []
+    installed: list[tuple[Path, str]] = []
+    staged: list[tuple[Path, str]] = []
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "wheel",
+            "--wheel-dir",
+            str(wheel_directory),
+            "--worker",
+            str(worker),
+            "--archive-worker",
+            str(tmp_path / "archive-worker"),
+            "--target",
+            "aarch64-apple-darwin",
+            "--evidence",
+            str(evidence_path),
+        ],
+    )
+
+    def inspect_wheel(path: Path, _worker: Path, _target: str) -> dict[str, object]:
+        inspected.append((path, hashlib.sha256(path.read_bytes()).hexdigest()))
+        return {
+            "target": "aarch64-apple-darwin",
+            "wheel": path.name,
+            "wheel_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+            "worker_final_sha256": "worker-sha256",
+        }
+
+    monkeypatch.setattr(wheel, "inspect_wheel", inspect_wheel)
+
+    def smoke_install_results(path: Path, _target: str) -> dict[str, dict[str, object]]:
+        installed.append((path, hashlib.sha256(path.read_bytes()).hexdigest()))
+        return results
+
+    def stage_archive_worker(path: Path, *_: object) -> str:
+        staged.append((path, hashlib.sha256(path.read_bytes()).hexdigest()))
+        return "worker-sha256"
+
+    monkeypatch.setattr(wheel, "_smoke_install_results", smoke_install_results)
+    monkeypatch.setattr(wheel, "stage_archive_worker", stage_archive_worker)
+
+    assert wheel.main() == 0
+
+    evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
+    wheel_hash = hashlib.sha256(wheel_file.read_bytes()).hexdigest()
+    assert evidence["wheel_smoke"] == {
+        "wheel_sha256": wheel_hash,
+        "distance_by_python": results,
+    }
+    assert inspected == installed == staged
+    assert inspected[0][0] != wheel_file
+    assert inspected[0][1] == hashlib.sha256(wheel_file.read_bytes()).hexdigest()
+    assert not inspected[0][0].exists()
