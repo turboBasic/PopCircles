@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 import sys
 from collections.abc import Mapping
 from importlib import import_module
 from pathlib import Path
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING
 
 from population_circles.application.ports import PopulationRunner
 from population_circles.infrastructure import popcircles_cli
@@ -49,7 +51,7 @@ def circle_result_collaborators(
             boundaries = country_boundaries.load_map_boundaries(
                 answer, registry, data_root or paths.REPO_ROOT, support_root=support_root
             )
-        return cast(dict[str, BaseGeometry], boundaries)
+        return boundaries
 
     return circle_result.CircleResultCollaborators(
         run_population_command=(
@@ -87,18 +89,12 @@ def gallery_build_collaborators(
     def load_country_boundaries_for_answer(
         answer: Answer,
     ) -> Mapping[str, BaseGeometry] | None:
-        return cast(
-            Mapping[str, BaseGeometry] | None,
-            country_boundaries.load_country_boundaries(answer, registry),
-        )
+        return country_boundaries.load_country_boundaries(answer, registry)
 
     def load_map_boundaries_for_answer(
         answer: Answer,
     ) -> Mapping[str, BaseGeometry] | None:
-        return cast(
-            Mapping[str, BaseGeometry] | None,
-            country_boundaries.load_map_boundaries(answer, registry),
-        )
+        return country_boundaries.load_map_boundaries(answer, registry)
 
     def enrich_saved_document(document: dict[str, object]) -> dict[str, object]:
         return territory_coverage.enrich_document(
