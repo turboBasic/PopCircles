@@ -43,7 +43,7 @@ brew install turboBasic/popcircles/popcircles
 Follow the [first-run guide][usage] to download data and search for population circles.
 
 After the first release is published, install the platform wheel from PyPI in a managed Python 3.14
-environment:
+or 3.15 environment:
 
 ```sh
 python -m pip install popcircles

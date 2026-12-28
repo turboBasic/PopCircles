@@ -9,6 +9,7 @@ Melnyk
 # --- Repository and tooling ---
 actionlint
 anomalyco
+arbitre
 archs
 auditwheel
 binstall
@@ -27,7 +28,6 @@ hardlink
 imshow
 iostat
 ismath
-jactionlint
 libexpat
 libgif
 libitcl

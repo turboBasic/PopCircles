@@ -79,13 +79,13 @@ def test_wheel_public_commands_use_network_isolated_smoke(
 
     monkeypatch.setattr(wheel, "run_frozen", fake_run_frozen)
 
-    interpreter = tmp_path / "mise-python" / "bin" / "python3.14"
+    interpreter = tmp_path / "mise-python" / "bin" / "python"
 
     def fake_subprocess_run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         if command[:2] == ["uv", "venv"]:
             environment = Path(command[-1])
             (environment / "bin").mkdir(parents=True)
-            interpreter.parent.mkdir(parents=True)
+            interpreter.parent.mkdir(parents=True, exist_ok=True)
             interpreter.touch()
             (environment / "bin/python").symlink_to(interpreter)
             (environment / "bin/popcircles").touch()
@@ -101,15 +101,22 @@ def test_wheel_public_commands_use_network_isolated_smoke(
     else:
         assert wheel.smoke_install(tmp_path / "exact-wheel.whl", target) == {"document": "distance"}
 
-    assert [call[0][1:] for call in frozen_calls] == [
+    expected_calls = [
         ["--version"],
         list(SMOKE_DISTANCE_ARGS),
     ]
+    if prefix_change == "unchanged":
+        expected_calls *= len(wheel.PYTHON_VERSIONS)
+    assert [call[0][1:] for call in frozen_calls] == expected_calls
     assert all(call[1]["capture_output"] is True for call in frozen_calls)
     assert all(call[1]["cwd"] == call[1]["root"] for call in frozen_calls)
     assert all(env["PYTHONDONTWRITEBYTECODE"] == "1" for env in environments)
-    environment = wheel.REPO_ROOT / "build/wheel-smoke" / target
-    assert all(
-        call[1]["read_only_mounts"] == (environment, interpreter.parent.parent)
-        for call in frozen_calls
+    versions = wheel.PYTHON_VERSIONS if prefix_change == "unchanged" else wheel.PYTHON_VERSIONS[:1]
+    expected_environments = tuple(
+        wheel.REPO_ROOT / "build/wheel-smoke" / target / version
+        for version in versions
+        for _ in range(2)
     )
+    mounts = tuple(cast(tuple[Path, ...], call[1]["read_only_mounts"]) for call in frozen_calls)
+    assert tuple(mount[0] for mount in mounts) == expected_environments
+    assert all(mount[1] == interpreter.parent.parent for mount in mounts)

@@ -27,6 +27,7 @@ TARGETS = {
     "aarch64-apple-darwin": ("macosx_15_0_arm64", "arm64"),
     "x86_64-unknown-linux-gnu": ("manylinux_2_28_x86_64", "x86_64"),
 }
+PYTHON_VERSIONS = ("3.14.11", "3.15.3")
 EXECUTABLE_MODE = 0o111
 
 
@@ -112,7 +113,7 @@ def inspect_wheel_contents(archive: zipfile.ZipFile, target: str, worker_version
     version = metadata.get("Version", "")
     if metadata.get("Name", "").lower().replace("-", "_") != "popcircles":
         refuse("wheel distribution name is not popcircles")
-    if set(metadata.get("Requires-Python", "").split(",")) != {">=3.14", "<3.15"}:
+    if set(metadata.get("Requires-Python", "").split(",")) != {">=3.14", "<3.16"}:
         refuse("wheel Python requirement does not match the supported interpreter floor")
     if worker_version != f"popcircles {version}":
         refuse(f"wheel worker version {worker_version} does not match metadata {version}")
@@ -169,10 +170,10 @@ def inspect_wheel(wheel: Path, worker: Path, target: str) -> dict[str, object]:
     }
 
 
-def smoke_install(wheel: Path, target: str) -> dict[str, object]:
-    environment = REPO_ROOT / "build" / "wheel-smoke" / target
+def _smoke_install(wheel: Path, target: str, python_version: str) -> dict[str, object]:
+    environment = REPO_ROOT / "build" / "wheel-smoke" / target / python_version
     python = environment / "bin" / "python"
-    command = ["uv", "venv", "--clear", "--python", "3.14.11", str(environment)]
+    command = ["uv", "venv", "--clear", "--python", python_version, str(environment)]
     subprocess.run(command, cwd=REPO_ROOT, check=True)
     env = {**os.environ, "UV_PROJECT_ENVIRONMENT": str(environment)}
     subprocess.run(
@@ -181,7 +182,7 @@ def smoke_install(wheel: Path, target: str) -> dict[str, object]:
             "sync",
             "--locked",
             "--python",
-            "3.14.11",
+            python_version,
             "--no-dev",
             "--no-build",
             "--no-install-project",
@@ -242,6 +243,13 @@ def smoke_install(wheel: Path, target: str) -> dict[str, object]:
     if distance.get("document") != "distance":
         refuse("installed wheel returned an invalid distance document")
     return distance
+
+
+def smoke_install(wheel: Path, target: str) -> dict[str, object]:
+    results = tuple(_smoke_install(wheel, target, version) for version in PYTHON_VERSIONS)
+    if any(result != results[0] for result in results[1:]):
+        refuse("installed wheel returned different results across supported Python versions")
+    return results[0]
 
 
 def stage_archive_worker(wheel: Path, destination: Path, expected_digest: str) -> str:
