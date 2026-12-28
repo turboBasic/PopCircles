@@ -28,7 +28,7 @@ loosen a lint just to clear an error.
 
 ## Python
 
-Use Python 3.14. Do not add compatibility shims or version guards for earlier releases.
+Support Python 3.14 and 3.15. Do not add compatibility shims or version guards for earlier releases.
 
 - `X | None`, not `typing.Optional`. Built-in `dict`/`list`/`tuple`, not `typing.Dict`.
 - No `from __future__ import annotations`.

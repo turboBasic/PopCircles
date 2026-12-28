@@ -1,24 +1,24 @@
 [tools]
 # HTTPS transport for the explicit country fetch command; use the same release on Linux and macOS.
 "github:stunnel/static-curl" = "8.24.0"
-jactionlint = "2.7.2"
+arbitre = "3.1.0"
 node = "26.15.1"
 "npm:cspell" = "10.7.0"
-"npm:eslint" = "10.16.0"
+"npm:eslint" = "10.17.0"
 "npm:markdownlint-cli2" = "0.25.0"
-"npm:prettier" = "3.10.2"
+"npm:prettier" = "3.10.3"
 "npm:svelte-check" = "4.7.9"
 # Not `npm:opencode-ai`: that package's postinstall fetches the real binary, and mise's npm backend
 # runs no postinstall. `aqua:anomalyco/opencode` fetches the platform binary directly. Pinned exactly,
 # where most tools here take `latest` — this one decides what a workflow does, not whether a file is
 # formatted, so a moving version would produce a run nobody could reproduce.
-opencode = "2.5.1"
-"pipx:lizard" = "1.26.1"
+opencode = "2.6.7"
+"pipx:lizard" = "1.26.2"
 prek = "0.6.2"
-python = "3.14.11"
+python = "3.15.3"
 # clippy and rustfmt are named explicitly because CI's default profile omits them; rust-src
 # gives rust-analyzer the standard library sources for the same pinned toolchain.
-rust = { version = "1.100.1", components = ["clippy", "rustfmt", "rust-src"] }
+rust = { version = "1.101.0", components = ["clippy", "rustfmt", "rust-src"] }
 shellcheck = "0.12.0"
 taplo = "0.10.0"
 uv = "0.14.0"
@@ -40,7 +40,7 @@ run = [
 description = "Fetch the Rust and Python dependencies"
 run = [
   "cargo fetch",
-  "uv sync --locked --python 3.14.11",
+  "uv sync --locked --python 3.15.3",
 ]
 
 [tasks."deps:frontend"]
@@ -72,12 +72,14 @@ description = "Build the release binary from the committed lock, at build/target
 run = "cargo build --release --locked -p popcircles-cli"
 
 [tasks."verify:python-wheels"]
-description = "Verify the locked Python runtime dependencies install from wheels on CPython 3.14.11"
-env = { UV_PROJECT_ENVIRONMENT = "build/python-wheel-venv" }
+description = "Verify the locked Python runtime dependencies install from wheels on CPython 3.14 and 3.15"
 run = [
-  "uv venv --clear --python 3.14.11 build/python-wheel-venv",
-  "uv sync --locked --python 3.14.11 --no-dev --no-build --no-install-project",
-  "build/python-wheel-venv/bin/python -c 'import importlib.util, platform, sys; assert platform.python_version() == \"3.14.11\", sys.version; assert importlib.util.find_spec(\"repo_tools\") is None; import matplotlib, pydantic, pyproj, rasterio, shapely; print(sys.executable, platform.python_version())'",
+  "uv venv --clear --python 3.14.11 build/python-wheel-venv-314",
+  "UV_PROJECT_ENVIRONMENT=build/python-wheel-venv-314 uv sync --locked --python 3.14.11 --no-dev --no-build --no-install-project",
+  "build/python-wheel-venv-314/bin/python -c 'import importlib.util, platform, sys; assert platform.python_version() == \"3.14.11\", sys.version; assert importlib.util.find_spec(\"repo_tools\") is None; import matplotlib, pydantic, pyproj, rasterio, shapely; print(sys.executable, platform.python_version())'",
+  "uv venv --clear --python 3.15.3 build/python-wheel-venv-315",
+  "UV_PROJECT_ENVIRONMENT=build/python-wheel-venv-315 uv sync --locked --python 3.15.3 --no-dev --no-build --no-install-project",
+  "build/python-wheel-venv-315/bin/python -c 'import importlib.util, platform, sys; assert platform.python_version() == \"3.15.3\", sys.version; assert importlib.util.find_spec(\"repo_tools\") is None; import matplotlib, pydantic, pyproj, rasterio, shapely; print(sys.executable, platform.python_version())'",
 ]
 
 [tasks."package:wheel"]
@@ -202,7 +204,7 @@ run = "uv run ruff check ."
 
 [tasks."lint:workflows"]
 description = "Lint GitHub Actions workflows"
-run = "jactionlint"
+run = "arbitre"
 
 # These repository-wide checks have no other lint task; the remaining hooks are selected below.
 [tasks."lint:precommit"]

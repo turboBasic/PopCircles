@@ -1,0 +1,5 @@
+# This adds the GitHub runner image to arbitre's runner list.
+profile: correctness
+self-hosted-runner:
+  labels:
+    - ubuntu-26.04
