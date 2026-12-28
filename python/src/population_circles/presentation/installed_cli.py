@@ -257,7 +257,7 @@ def _save_combined(
     map_path: Path,
     runtime: InstalledRuntime,
 ) -> None:
-    composition = import_module("population_circles.composition")
+    runtime_composition = import_module("population_circles.runtime_composition")
     render_map = import_module("population_circles.application.use_cases.render_map")
     frame = import_module("population_circles.presentation.maps.frame")
 
@@ -278,7 +278,7 @@ def _save_combined(
             render_map.RenderMapFileRequest(
                 staged_document, staged_map, frame.PLATE_CARREE, coverage_enriched=True
             ),
-            composition.render_map_collaborators(runtime.support_root, runtime.data_root),
+            runtime_composition.render_map_collaborators(runtime.support_root, runtime.data_root),
         )
         os.link(staged_json, json_path)
         try:
@@ -294,7 +294,7 @@ def _save_combined(
 
 
 def _run_map(arguments: list[str], runtime: InstalledRuntime) -> int:
-    composition = import_module("population_circles.composition")
+    runtime_composition = import_module("population_circles.runtime_composition")
     render_map = import_module("population_circles.application.use_cases.render_map")
     frame = import_module("population_circles.presentation.maps.frame")
 
@@ -317,7 +317,9 @@ def _run_map(arguments: list[str], runtime: InstalledRuntime) -> int:
                 render_map.RenderMapFileRequest(
                     options.input, staged, options.projection, options.no_coastlines
                 ),
-                composition.render_map_collaborators(runtime.support_root, runtime.data_root),
+                runtime_composition.render_map_collaborators(
+                    runtime.support_root, runtime.data_root
+                ),
             )
             if not staged.is_file():
                 raise PopulationApplicationError(f"map renderer did not create {staged}")

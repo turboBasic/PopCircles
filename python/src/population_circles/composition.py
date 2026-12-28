@@ -13,20 +13,12 @@ if TYPE_CHECKING:
     from population_circles.application.use_cases.build_gallery import GalleryBuildCollaborators
     from population_circles.application.use_cases.circle_result import CircleResultCollaborators
     from population_circles.application.use_cases.country_sweep import GalleryFigure, RenderJob
-    from population_circles.application.use_cases.render_map import RenderMapCollaborators
     from population_circles.documents.result_document import Answer
     from population_circles.presentation.gallery.rendering import MapRenderContext
 
 
 def report_progress(message: str) -> None:
     sys.stderr.write(f"{message}\n")
-
-
-def render_map_collaborators(
-    support_root: Path | None = None, data_root: Path | None = None
-) -> RenderMapCollaborators:
-    runtime_composition = import_module("population_circles.runtime_composition")
-    return runtime_composition.render_map_collaborators(support_root, data_root)
 
 
 def circle_result_collaborators(
