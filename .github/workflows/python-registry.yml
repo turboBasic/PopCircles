@@ -24,7 +24,7 @@ permissions:
 jobs:
   prepare:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     outputs:
       has_upload: ${{ steps.select.outputs.has_upload }}
@@ -132,7 +132,7 @@ jobs:
   publish:
     needs: prepare
     if: needs.prepare.outputs.has_upload == 'true'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     environment: ${{ inputs.registry }}
     permissions:
