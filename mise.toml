@@ -1,7 +1,7 @@
 [tools]
 # HTTPS transport for the explicit country fetch command; use the same release on Linux and macOS.
 "github:stunnel/static-curl" = "8.24.0"
-jactionlint = "2.7.2"
+arbitre = "3.0.0"
 node = "26.15.1"
 "npm:cspell" = "10.7.0"
 "npm:eslint" = "10.16.0"
