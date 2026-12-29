@@ -12,7 +12,7 @@ from shapely.geometry import LineString, box
 from shapely.geometry.base import BaseGeometry
 
 import population_circles.infrastructure.geodata.map_layers as map_layers_module
-from population_circles import composition
+from population_circles import runtime_composition
 from population_circles.application.errors import PopulationApplicationError
 from population_circles.application.ports import PopulationCommandResult, PopulationRunner
 from population_circles.documents.result_document import Answer
@@ -372,7 +372,7 @@ def fixture_boundaries(answer: Answer, _registry: Registry) -> dict[str, BaseGeo
 
 def use_coastline_fixture(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(map_layers_module, "REPO_ROOT", root)
-    monkeypatch.setattr(composition, "load", lambda: REGISTRY)
+    monkeypatch.setattr(runtime_composition, "load", lambda: REGISTRY)
     path = root / REGISTRY.datasets[coastline_dataset_key()].path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(

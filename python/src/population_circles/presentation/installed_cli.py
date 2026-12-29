@@ -6,18 +6,15 @@ import os
 import sys
 import tempfile
 from decimal import Decimal, InvalidOperation
+from importlib import import_module
 from pathlib import Path
 from typing import cast
 
-from population_circles import composition
 from population_circles.application.errors import PopulationApplicationError
 from population_circles.application.ports import PopulationCommandResult, PopulationRunner
-from population_circles.application.use_cases.render_map import RenderMapFileRequest, render_file
-from population_circles.application.use_cases.territory_coverage import enrich_document
 from population_circles.documents.result_document import circle_of
 from population_circles.infrastructure import popcircles_cli
 from population_circles.infrastructure.installed_runtime import InstalledRuntime, discover
-from population_circles.presentation.maps.frame import PLATE_CARREE, PROJECTIONS
 
 _COMMANDS = {
     "distance",
@@ -125,13 +122,20 @@ def _enrich(result: bytes, runtime: InstalledRuntime, runner: PopulationRunner) 
         raise PopulationApplicationError("Rust worker returned an incomplete result document")
     if document.get("document") not in _ENRICHED_DOCUMENTS:
         return result
+    composition = import_module("population_circles.composition")
+    territory_coverage = import_module(
+        "population_circles.application.use_cases.territory_coverage"
+    )
+
     collaborators = composition.circle_result_collaborators(
         runtime.support_root,
         runtime.data_root,
         runner,
     )
     try:
-        enrich_document(document, collaborators.load_boundaries(circle_of(document)))
+        territory_coverage.enrich_document(
+            document, collaborators.load_boundaries(circle_of(document))
+        )
     except (OSError, ValueError) as error:
         raise PopulationApplicationError(f"circle enrichment failed: {error}") from error
     return (json.dumps(document, ensure_ascii=False, separators=(",", ":")) + "\n").encode()
@@ -253,6 +257,10 @@ def _save_combined(
     map_path: Path,
     runtime: InstalledRuntime,
 ) -> None:
+    runtime_composition = import_module("population_circles.runtime_composition")
+    render_map = import_module("population_circles.application.use_cases.render_map")
+    frame = import_module("population_circles.presentation.maps.frame")
+
     _refuse_destinations(json_path, map_path)
     json_path.parent.mkdir(parents=True, exist_ok=True)
     map_path.parent.mkdir(parents=True, exist_ok=True)
@@ -266,9 +274,11 @@ def _save_combined(
         staged_json.write_bytes(document)
         staged_document = Path(map_dir) / "result.json"
         staged_document.write_bytes(document)
-        render_file(
-            RenderMapFileRequest(staged_document, staged_map, PLATE_CARREE, coverage_enriched=True),
-            composition.render_map_collaborators(runtime.support_root, runtime.data_root),
+        render_map.render_file(
+            render_map.RenderMapFileRequest(
+                staged_document, staged_map, frame.PLATE_CARREE, coverage_enriched=True
+            ),
+            runtime_composition.render_map_collaborators(runtime.support_root, runtime.data_root),
         )
         os.link(staged_json, json_path)
         try:
@@ -284,10 +294,14 @@ def _save_combined(
 
 
 def _run_map(arguments: list[str], runtime: InstalledRuntime) -> int:
+    runtime_composition = import_module("population_circles.runtime_composition")
+    render_map = import_module("population_circles.application.use_cases.render_map")
+    frame = import_module("population_circles.presentation.maps.frame")
+
     parser = argparse.ArgumentParser(prog="popcircles map", allow_abbrev=False)
     parser.add_argument("--input", type=Path, required=True)
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--projection", choices=PROJECTIONS, default=PLATE_CARREE)
+    parser.add_argument("--projection", choices=frame.PROJECTIONS, default=frame.PLATE_CARREE)
     parser.add_argument("--no-coastlines", action="store_true")
     options = parser.parse_args(arguments)
     output = options.output or options.input.with_suffix(".png")
@@ -299,11 +313,13 @@ def _run_map(arguments: list[str], runtime: InstalledRuntime) -> int:
         extension = output.suffix.lstrip(".") or "png"
         with tempfile.TemporaryDirectory(prefix=".popcircles-map-", dir=output.parent) as temp:
             staged = Path(temp) / f"map.{extension}"
-            render_file(
-                RenderMapFileRequest(
+            render_map.render_file(
+                render_map.RenderMapFileRequest(
                     options.input, staged, options.projection, options.no_coastlines
                 ),
-                composition.render_map_collaborators(runtime.support_root, runtime.data_root),
+                runtime_composition.render_map_collaborators(
+                    runtime.support_root, runtime.data_root
+                ),
             )
             if not staged.is_file():
                 raise PopulationApplicationError(f"map renderer did not create {staged}")

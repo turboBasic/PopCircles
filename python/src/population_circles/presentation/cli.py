@@ -4,7 +4,7 @@ from typing import Annotated
 
 import typer
 
-from population_circles import composition
+from population_circles import composition, runtime_composition
 from population_circles.application.errors import GalleryPathError, PopulationApplicationError
 from population_circles.application.use_cases import build_gallery, circle_result, render_map
 from population_circles.application.use_cases.build_gallery import GalleryBuildRequest
@@ -70,7 +70,7 @@ def render_map_command(
         raise typer.BadParameter(message)
     render_map.render_file(
         RenderMapFileRequest(input_path, output, projection, no_coastlines),
-        composition.render_map_collaborators(),
+        runtime_composition.render_map_collaborators(),
     )
     typer.echo(output)
 

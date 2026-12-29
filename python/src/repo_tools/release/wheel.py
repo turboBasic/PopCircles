@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import tomllib
@@ -245,11 +246,16 @@ def _smoke_install(wheel: Path, target: str, python_version: str) -> dict[str, o
     return distance
 
 
-def smoke_install(wheel: Path, target: str) -> dict[str, object]:
-    results = tuple(_smoke_install(wheel, target, version) for version in PYTHON_VERSIONS)
-    if any(result != results[0] for result in results[1:]):
+def _smoke_install_results(wheel: Path, target: str) -> dict[str, dict[str, object]]:
+    results = {version: _smoke_install(wheel, target, version) for version in PYTHON_VERSIONS}
+    first = results[PYTHON_VERSIONS[0]]
+    if any(result != first for result in results.values()):
         refuse("installed wheel returned different results across supported Python versions")
-    return results[0]
+    return results
+
+
+def smoke_install(wheel: Path, target: str) -> dict[str, object]:
+    return _smoke_install_results(wheel, target)[PYTHON_VERSIONS[0]]
 
 
 def stage_archive_worker(wheel: Path, destination: Path, expected_digest: str) -> str:
@@ -279,11 +285,20 @@ def main() -> int:
     wheels = tuple(args.wheel_dir.glob("*.whl"))
     if len(wheels) != 1:
         refuse(f"expected one wheel in {args.wheel_dir}, found {len(wheels)}")
-    evidence = inspect_wheel(wheels[0], args.worker, args.target)
-    smoke_install(wheels[0], args.target)
-    evidence["archive_worker_sha256"] = stage_archive_worker(
-        wheels[0], args.archive_worker, str(evidence["worker_final_sha256"])
-    )
+    source_wheel = wheels[0]
+    with tempfile.TemporaryDirectory(prefix="popcircles-verified-wheel-") as temporary:
+        wheel_snapshot = Path(temporary) / source_wheel.name
+        shutil.copyfile(source_wheel, wheel_snapshot)
+        wheel_snapshot.chmod(0o444)
+        evidence = inspect_wheel(wheel_snapshot, args.worker, args.target)
+        wheel_distances = _smoke_install_results(wheel_snapshot, args.target)
+        evidence["wheel_smoke"] = {
+            "wheel_sha256": evidence["wheel_sha256"],
+            "distance_by_python": wheel_distances,
+        }
+        evidence["archive_worker_sha256"] = stage_archive_worker(
+            wheel_snapshot, args.archive_worker, str(evidence["worker_final_sha256"])
+        )
     args.evidence.parent.mkdir(parents=True, exist_ok=True)
     args.evidence.write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(evidence, indent=2))

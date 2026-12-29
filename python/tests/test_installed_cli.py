@@ -17,7 +17,7 @@ from unittest.mock import Mock
 import pytest
 from shapely.geometry.base import BaseGeometry
 
-from population_circles import composition
+from population_circles import composition, runtime_composition
 from population_circles.application.ports import PopulationCommandResult, PopulationRunner
 from population_circles.application.use_cases.circle_result import CircleResultCollaborators
 from population_circles.application.use_cases.render_map import (
@@ -276,9 +276,11 @@ def test_combined_search_stages_json_and_map_in_the_caller_directory(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(installed_cli, "_runner", runner_for)
     monkeypatch.setattr(composition, "circle_result_collaborators", circle_collaborators)
-    monkeypatch.setattr(installed_cli, "enrich_document", unchanged)
-    monkeypatch.setattr(composition, "render_map_collaborators", map_collaborators)
-    monkeypatch.setattr(installed_cli, "render_file", render)
+    monkeypatch.setattr(
+        "population_circles.application.use_cases.territory_coverage.enrich_document", unchanged
+    )
+    monkeypatch.setattr(runtime_composition, "render_map_collaborators", map_collaborators)
+    monkeypatch.setattr("population_circles.application.use_cases.render_map.render_file", render)
 
     status = installed_cli.run(
         [
@@ -317,8 +319,8 @@ def test_saved_result_map_uses_the_existing_render_use_case(
         rendered.append(request)
         request.output_path.write_bytes(b"png")
 
-    monkeypatch.setattr(composition, "render_map_collaborators", collaborators)
-    monkeypatch.setattr(installed_cli, "render_file", render)
+    monkeypatch.setattr(runtime_composition, "render_map_collaborators", collaborators)
+    monkeypatch.setattr("population_circles.application.use_cases.render_map.render_file", render)
 
     status = installed_cli.run(
         ["map", "--input", str(source), "--output", str(tmp_path / "map.png"), "--no-coastlines"],

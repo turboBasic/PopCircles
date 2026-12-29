@@ -10,6 +10,7 @@ from shapely.geometry import box
 from shapely.geometry.base import BaseGeometry
 
 import population_circles.application.use_cases.country_sweep as country_sweep_module
+import population_circles.infrastructure.geodata.country_boundaries as country_boundaries_module
 from population_circles import composition
 from population_circles.application.errors import PopulationApplicationError
 from population_circles.application.ports import PopulationRunner
@@ -132,7 +133,7 @@ def test_country_coverage_refresh_uses_saved_answers_without_running_country_swe
             )
         }
 
-    monkeypatch.setattr(composition, "load_country_boundaries", country_boundaries)
+    monkeypatch.setattr(country_boundaries_module, "load_country_boundaries", country_boundaries)
 
     missing, generated = country_documents(invoke, corpus, country_refresh="coverage")
 

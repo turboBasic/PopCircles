@@ -28,7 +28,7 @@ import population_circles.presentation.maps.metadata as map_metadata_module
 import population_circles.presentation.maps.presentation_config as presentation_config_module
 import population_circles.presentation.maps.render_map as render_map_module
 import population_circles.presentation.maps.source_selection as source_selection_module
-from population_circles import composition, runtime_composition
+from population_circles import runtime_composition
 from population_circles.application.use_cases.render_map import (
     MapBoundaries,
     PreparedMapRender,
@@ -119,7 +119,7 @@ def render_file(
             no_coastlines,
             coverage_enriched,
         ),
-        composition.render_map_collaborators(),
+        runtime_composition.render_map_collaborators(),
     )
 
 
@@ -1551,7 +1551,7 @@ def test_installed_renderer_reads_support_and_fetched_map_sources_from_separate_
 
     render_map_use_case.render_file(
         RenderMapFileRequest(source, output, PLATE_CARREE),
-        composition.render_map_collaborators(support_root, data_root),
+        runtime_composition.render_map_collaborators(support_root, data_root),
     )
 
     assert output.read_bytes().startswith(PNG_MAGIC)
@@ -1565,7 +1565,7 @@ def test_installed_renderer_reads_support_and_fetched_map_sources_from_separate_
     relocated_output = tmp_path / "rendered after relocation.png"
     render_map_use_case.render_file(
         RenderMapFileRequest(source, relocated_output, PLATE_CARREE),
-        composition.render_map_collaborators(relocated_support_root, data_root),
+        runtime_composition.render_map_collaborators(relocated_support_root, data_root),
     )
 
     assert relocated_output.read_bytes().startswith(PNG_MAGIC)

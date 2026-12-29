@@ -7,7 +7,7 @@ import pytest
 from _pytest.monkeypatch import MonkeyPatch
 from typer.testing import CliRunner
 
-from population_circles import composition
+from population_circles import composition, runtime_composition
 from population_circles.application.errors import PopulationApplicationError
 from population_circles.application.use_cases import build_gallery, circle_result, render_map
 from population_circles.application.use_cases.circle_result import CircleResultRequest
@@ -179,7 +179,7 @@ def test_map_maps_projection_and_coastline_request(monkeypatch: MonkeyPatch) -> 
     workflow = Mock()
     map_collaborators = Mock()
     monkeypatch.setattr(
-        composition, "render_map_collaborators", Mock(return_value=map_collaborators)
+        runtime_composition, "render_map_collaborators", Mock(return_value=map_collaborators)
     )
     monkeypatch.setattr(render_map, "render_file", workflow)
 
@@ -213,7 +213,7 @@ def test_map_request_defaults_to_plate_carree_with_coastlines(
     monkeypatch: MonkeyPatch,
 ) -> None:
     workflow = Mock()
-    monkeypatch.setattr(composition, "render_map_collaborators", Mock())
+    monkeypatch.setattr(runtime_composition, "render_map_collaborators", Mock())
     monkeypatch.setattr(render_map, "render_file", workflow)
 
     result = runner.invoke(
